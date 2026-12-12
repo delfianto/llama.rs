@@ -7,13 +7,10 @@ url='https://github.com/delfianto/llama.rs'
 license=('MIT')
 groups=('tc')
 depends=('glibc' 'libgcc' 'ca-certificates')
-provides=("llama-rs-bin=$pkgver-$pkgrel" "llama-rs=$pkgver-$pkgrel")
-conflicts=('llama-rs-bin' 'llama-rs')
-replaces=('llama-rs-bin')
 options=('!strip' '!debug')
 _archive="llama.rs-v$pkgver-linux-x86_64"
-source=("$url/releases/download/arch-v$pkgver-$pkgrel/$_archive.tar.gz")
-sha256sums=('e401be396520aec9a6d970aa2525ae5b73dcb757350406e581bd96d164d7b3b3')
+source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
+sha256sums=('cfeadc9191b9d440839bf110aef0fb3eb233780d3b0df0c6208c99f0b113cf53')
 
 package() {
     cd "$srcdir/$_archive"

@@ -9,14 +9,9 @@ pkgbase = llama.rs
 	depends = glibc
 	depends = libgcc
 	depends = ca-certificates
-	provides = llama-rs-bin=0.2.2-1
-	provides = llama-rs=0.2.2-1
-	conflicts = llama-rs-bin
-	conflicts = llama-rs
-	replaces = llama-rs-bin
 	options = !strip
 	options = !debug
-	source = https://github.com/delfianto/llama.rs/releases/download/arch-v0.2.2-1/llama.rs-v0.2.2-linux-x86_64.tar.gz
-	sha256sums = e401be396520aec9a6d970aa2525ae5b73dcb757350406e581bd96d164d7b3b3
+	source = https://github.com/delfianto/llama.rs/releases/download/v0.2.2/llama.rs-v0.2.2-linux-x86_64.tar.gz
+	sha256sums = cfeadc9191b9d440839bf110aef0fb3eb233780d3b0df0c6208c99f0b113cf53
 
 pkgname = llama.rs
