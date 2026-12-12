@@ -1,6 +1,6 @@
 pkgname=llama.rs
-pkgver=0.2.1.tc
-pkgrel=2
+pkgver=0.2.2
+pkgrel=1
 pkgdesc='Ollama-style CLI wrapper for llama.cpp'
 arch=('x86_64')
 url='https://github.com/delfianto/llama.rs'
