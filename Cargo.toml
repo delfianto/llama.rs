@@ -2,7 +2,7 @@
 name = "llama-rs"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 description = "Ollama-like CLI wrapper for llama.cpp"
 license = "MIT"
 

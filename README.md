@@ -37,7 +37,7 @@ makepkg -si
 
 Requirements:
 
-- Rust 1.100.0 or newer
+- Rust 1.100.1 or newer
 - `llama-server` and `llama-cli` from ik_llama.cpp or current upstream llama.cpp
 
 Install the wrapper and ensure the llama.cpp binaries are in `PATH`:
