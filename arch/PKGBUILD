@@ -7,13 +7,18 @@ url='https://github.com/delfianto/llama.rs'
 license=('MIT')
 groups=('tc')
 depends=('glibc' 'libgcc' 'ca-certificates')
+makedepends=('cargo')
 options=('!strip' '!debug')
-_archive="llama.rs-v$pkgver-linux-x86_64"
-source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
-sha256sums=('cfeadc9191b9d440839bf110aef0fb3eb233780d3b0df0c6208c99f0b113cf53')
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('88ce4a38e8cb951d2022783e8ef5060da16b62fe337e66131034719df9b8ba6c')
+
+build() {
+    cd "$srcdir/$pkgname-$pkgver"
+    cargo build --release --locked
+}
 
 package() {
-    cd "$srcdir/$_archive"
-    install -Dm0755 llama "$pkgdir/usr/bin/llama"
+    cd "$srcdir/$pkgname-$pkgver"
+    install -Dm0755 target/release/llama "$pkgdir/usr/bin/llama"
     install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

@@ -1,5 +1,3 @@
-# llama.rs 0.2.2-1
-
 Initial proper Arch Linux package release.
 
 ## Install

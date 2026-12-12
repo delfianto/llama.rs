@@ -6,12 +6,13 @@ pkgbase = llama.rs
 	arch = x86_64
 	groups = tc
 	license = MIT
+	makedepends = cargo
 	depends = glibc
 	depends = libgcc
 	depends = ca-certificates
 	options = !strip
 	options = !debug
-	source = https://github.com/delfianto/llama.rs/releases/download/v0.2.2/llama.rs-v0.2.2-linux-x86_64.tar.gz
-	sha256sums = cfeadc9191b9d440839bf110aef0fb3eb233780d3b0df0c6208c99f0b113cf53
+	source = https://github.com/delfianto/llama.rs/releases/download/v0.2.2/llama.rs-0.2.2.tar.gz
+	sha256sums = 88ce4a38e8cb951d2022783e8ef5060da16b62fe337e66131034719df9b8ba6c
 
 pkgname = llama.rs
