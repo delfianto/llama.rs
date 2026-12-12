@@ -10,7 +10,7 @@ depends=('glibc' 'libgcc' 'ca-certificates')
 makedepends=('cargo')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('88ce4a38e8cb951d2022783e8ef5060da16b62fe337e66131034719df9b8ba6c')
+sha256sums=('104e647e7385ff32c8fa2512ae6b37eed2065430beb16fc32eb315119d955469')
 
 build() {
     cd "$srcdir/$pkgname-$pkgver"
