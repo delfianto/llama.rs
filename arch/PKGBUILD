@@ -5,6 +5,7 @@ pkgdesc='Ollama-style CLI wrapper for llama.cpp'
 arch=('x86_64')
 url='https://github.com/delfianto/llama.rs'
 license=('MIT')
+groups=('tc')
 depends=('glibc' 'libgcc' 'ca-certificates')
 provides=("llama-rs-bin=$pkgver-$pkgrel" "llama-rs=$pkgver-$pkgrel")
 conflicts=('llama-rs-bin' 'llama-rs')
