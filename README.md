@@ -104,6 +104,12 @@ an explicit `extends:` control the stack. See the
 - [API](docs/api.md) — web UI, OpenAI endpoints, Ollama compatibility, and examples
 - [Architecture](docs/architecture.md) — process model, request flows, and source layout
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md). Latest: **0.2.3** adds the layered `base.yaml`
+configuration, `llama config` inspection, typed `engine` / `speculative` /
+`vision` / `lora` sections, and `paths.model` resolution.
+
 ## Scope
 
 This is a single-model local inference wrapper, not a complete Ollama
