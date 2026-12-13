@@ -1,6 +1,6 @@
 pkgbase = llama.rs
 	pkgdesc = Ollama-style CLI wrapper for llama.cpp
-	pkgver = 0.2.2
+	pkgver = 0.2.3
 	pkgrel = 1
 	url = https://github.com/delfianto/llama.rs
 	arch = x86_64
@@ -12,7 +12,7 @@ pkgbase = llama.rs
 	depends = ca-certificates
 	options = !strip
 	options = !debug
-	source = https://github.com/delfianto/llama.rs/releases/download/v0.2.2/llama.rs-0.2.2.tar.gz
+	source = https://github.com/delfianto/llama.rs/releases/download/v0.2.3/llama.rs-0.2.3.tar.gz
 	sha256sums = 104e647e7385ff32c8fa2512ae6b37eed2065430beb16fc32eb315119d955469
 
 pkgname = llama.rs

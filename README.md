@@ -32,7 +32,7 @@ previous package, answer `y`. You can also build the package from the
 checksum-verified release archive with `makepkg -si`:
 
 ```sh
-git clone --branch v0.2.2 https://github.com/delfianto/llama.rs.git
+git clone --branch v0.2.3 https://github.com/delfianto/llama.rs.git
 cd llama.rs/arch
 makepkg -si
 ```
