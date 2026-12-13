@@ -13,6 +13,6 @@ pkgbase = llama.rs
 	options = !strip
 	options = !debug
 	source = https://github.com/delfianto/llama.rs/releases/download/v0.2.3/llama.rs-0.2.3.tar.gz
-	sha256sums = 104e647e7385ff32c8fa2512ae6b37eed2065430beb16fc32eb315119d955469
+	sha256sums = 60498c75199b1f3b18fda1d97d32bb923cf23ead6d3f5581ec2ced59a64350e1
 
 pkgname = llama.rs
