@@ -13,7 +13,7 @@ PKGDEST="$startdir/pkg"
 SRCDEST="$startdir/src"
 BUILDDIR="$startdir/src/build"
 source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('60498c75199b1f3b18fda1d97d32bb923cf23ead6d3f5581ec2ced59a64350e1')
+sha256sums=('9fab480cd8064b59130d6334c03903b13917d18ef390ca511e29402bf9c375dc')
 
 build() {
     mkdir -p "$startdir/pkg"
