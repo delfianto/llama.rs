@@ -10,8 +10,9 @@ static GLOBAL: MiMalloc = MiMalloc;
 const ENV_HELP: &str = "\x1b[1mEnvironment variables:\x1b[0m
   LLAMA_MODELS_DIR       Model storage directory       (default: OS data dir)
   LLAMA_BIN_DIR          llama.cpp binary directory    (default: search PATH)
+  LLAMA_CONFIG_DIR       Optional base.yaml directory   (default: unset)
   LLAMA_DEVICE           Compute device                (cpu, gpu0, gpu1, CUDA0,...)
-  LLAMA_GPU_LAYERS       Layers to offload to GPU      (default: 999 = all)
+  LLAMA_GPU_LAYERS       Layers offloaded to GPU: N or auto (default: 999)
   LLAMA_CTX_SIZE         Context window size           (default: 32768)
   LLAMA_BATCH_SIZE       Batch size                    (default: 2048)
   LLAMA_THREADS          CPU threads                   (default: auto-detect)
@@ -52,6 +53,29 @@ struct Cli {
 }
 
 #[derive(Args)]
+struct BaseArgs {
+    /// Base profile layered under the model profile
+    #[arg(long, value_name = "FILE")]
+    base: Option<PathBuf>,
+
+    /// Disable automatic base.yaml discovery
+    #[arg(long)]
+    no_base: bool,
+}
+
+impl BaseArgs {
+    fn layer(&self) -> config::BaseLayer<'_> {
+        if self.no_base {
+            config::BaseLayer::Disabled
+        } else if let Some(path) = self.base.as_deref() {
+            config::BaseLayer::Path(path)
+        } else {
+            config::BaseLayer::Auto
+        }
+    }
+}
+
+#[derive(Args)]
 struct ComputeArgs {
     /// Compute resource: cpu, gpu0, gpu1, a backend name, or a comma-separated list
     #[arg(long, value_name = "DEVICE")]
@@ -60,6 +84,9 @@ struct ComputeArgs {
     /// Load model and inference settings from a YAML profile
     #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
+
+    #[command(flatten)]
+    base: BaseArgs,
 }
 
 #[derive(Subcommand)]
@@ -77,6 +104,19 @@ enum Commands {
         model: Option<String>,
         #[command(flatten)]
         compute: ComputeArgs,
+    },
+    /// Show the merged configuration for a profile or base.yaml
+    Config {
+        /// YAML profile to inspect (defaults to base.yaml in the models directory)
+        profile: Option<PathBuf>,
+        #[command(flatten)]
+        base: BaseArgs,
+        /// Model path or spec overriding the profile selection
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
+        /// Print the engine argument vector instead of merged YAML
+        #[arg(long)]
+        args: bool,
     },
     /// Download a GGUF model from HuggingFace
     #[allow(clippy::doc_markdown)]
@@ -125,6 +165,17 @@ async fn main() {
                 Err(error) => Err(error),
             }
         }
+        Commands::Config {
+            profile,
+            base,
+            model,
+            args,
+        } => cli::config::exec(cli::config::Options {
+            profile: profile.as_deref(),
+            base: base.layer(),
+            model: model.as_deref(),
+            print_args: args,
+        }),
         Commands::Pull { spec } => cli::pull::exec(&config, &spec).await,
         Commands::Ls => cli::ls::exec(&config).await,
         Commands::Rm { model } => cli::rm::exec(&config, &model).await,
@@ -141,11 +192,24 @@ fn prepare_execution(
     cli_model: Option<String>,
     args: ComputeArgs,
 ) -> anyhow::Result<String> {
-    let profile_model = if let Some(path) = args.config {
-        let (profile, base_dir) = config::yaml::ExecutionProfile::load(&path)?;
-        profile.apply(config, &base_dir)?
-    } else {
-        None
+    let base = args.base.layer();
+
+    let profile_model = match args.config {
+        Some(path) => apply_profile(config, &path, base)?,
+        None => match base {
+            config::BaseLayer::Disabled => None,
+            config::BaseLayer::Path(path) => {
+                apply_profile(config, path, config::BaseLayer::Disabled)?
+            }
+            config::BaseLayer::Auto => {
+                let candidate = config.models_dir.join("base.yaml");
+                if candidate.is_file() {
+                    apply_profile(config, &candidate, config::BaseLayer::Disabled)?
+                } else {
+                    None
+                }
+            }
+        },
     };
 
     if let Some(device) = args.device {
@@ -153,6 +217,18 @@ fn prepare_execution(
     }
 
     cli_model.or(profile_model).ok_or_else(|| {
-        anyhow::anyhow!("missing model: provide <MODEL> or set 'paths.model_file' in --config FILE")
+        anyhow::anyhow!(
+            "missing model: provide <MODEL> or set 'paths.model' in a profile or base.yaml"
+        )
     })
+}
+
+fn apply_profile(
+    config: &mut config::Config,
+    path: &std::path::Path,
+    base: config::BaseLayer<'_>,
+) -> anyhow::Result<Option<String>> {
+    config::LoadedProfile::load(path, base)?
+        .profile
+        .apply(config)
 }

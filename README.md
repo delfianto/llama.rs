@@ -13,7 +13,9 @@ output.
 ## Features
 
 - Run local GGUF models interactively or as an HTTP service.
-- Keep model, compute, sampling, and llama.cpp flags in reusable YAML profiles.
+- Keep shared engine settings in `base.yaml` and only model-specific differences
+  in each YAML profile.
+- Inspect the merged configuration and engine argv with `llama config`.
 - Download GGUF files from Hugging Face with parallel connections.
 - Use OpenAI clients, Ollama-compatible clients, or the built-in llama.cpp UI.
 - See llama.cpp loading progress and errors directly in the terminal.
@@ -68,15 +70,32 @@ llama serve mradermacher/Qwen3-8B-GGUF:Q4_K_M
 Once loading completes, open <http://127.0.0.1:8080> for llama.cpp's UI or point
 an OpenAI/Ollama-compatible client at the same address.
 
-For repeatable experiments, use a YAML profile:
+For repeatable experiments, use layered YAML profiles:
 
 ```bash
 llama serve --config examples/ik-llama.yaml
 llama run --config examples/ik-llama.yaml
+llama config examples/ik-llama.yaml
 ```
 
-See the [complete commented profile](examples/ik-llama.yaml) for every supported
-field.
+`examples/base.yaml` holds shared compute, engine, and sampling defaults. A model
+profile beside it only states what differs:
+
+```yaml
+# examples/ik-llama.yaml
+paths:
+  model: mradermacher/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf
+
+engine:
+  ubatch_size: 256
+
+sampling:
+  temperature: 0.6
+```
+
+The base file is discovered next to the profile; `--base FILE`, `--no-base`, and
+an explicit `extends:` control the stack. See the
+[configuration reference](docs/configuration.md) for the full schema.
 
 ## Documentation
 

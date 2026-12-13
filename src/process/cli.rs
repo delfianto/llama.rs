@@ -100,7 +100,7 @@ mod tests {
         }
 
         let mut config = Config::from_env();
-        config.gpu_layers = 999;
+        config.gpu_layers = crate::config::GpuLayers::Count(999);
         config.ctx_size = 32768;
         config.batch_size = 2048;
         config.threads = 8;
@@ -123,6 +123,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_contain_conversation() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_cli_args(&config, Path::new("/models/test.gguf"));
         assert!(flags.contains(&"--conversation".to_string()));
@@ -130,6 +131,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_contain_system_prompt() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_cli_args(&config, Path::new("/models/test.gguf"));
         let p_idx = flags.iter().position(|f| f == "-p");
@@ -142,6 +144,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_contain_color() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_cli_args(&config, Path::new("/models/test.gguf"));
         assert!(flags.contains(&"--color".to_string()));
@@ -149,6 +152,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_contain_model() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_cli_args(&config, Path::new("/models/test.gguf"));
         let m_idx = flags.iter().position(|f| f == "-m");
@@ -158,6 +162,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_order() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_cli_args(&config, Path::new("/models/test.gguf"));
 
@@ -175,6 +180,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_with_stop_strings() {
+        let _env = crate::test_support::lock_env();
         let mut config = test_config();
         config.stop = vec!["<|end|>".to_string(), "###".to_string()];
 
@@ -193,6 +199,7 @@ mod tests {
 
     #[test]
     fn test_cli_flags_no_stop_when_empty() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_cli_args(&config, Path::new("/models/test.gguf"));
         assert!(!flags.contains(&"-r".to_string()));

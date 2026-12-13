@@ -1,0 +1,32 @@
+# Shared defaults for the profiles in this directory.
+#
+# `llama run --config ik-llama.yaml` discovers this file automatically. Override
+# a setting in the model profile, or disable this layer with --no-base.
+# Relative paths resolve from this file, not the current working directory.
+
+paths:
+  models_dir: /models
+
+compute:
+  device: gpu0
+  gpu_layers: 999
+  flash_attention: true
+  mlock: true
+
+inference:
+  context_size: 32768
+  batch_size: 2048
+  threads: 8
+
+engine:
+  cache_type_k: q8_0
+  cache_type_v: q8_0
+  jinja: true
+  parallel: 1
+
+sampling:
+  temperature: 0.7
+  top_k: 40
+  top_p: 0.95
+  min_p: 0.05
+  repeat_penalty: 1.1

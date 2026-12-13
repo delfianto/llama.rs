@@ -32,12 +32,14 @@ src/
 ├── cli/
 │   ├── run.rs           interactive llama-cli lifecycle
 │   ├── serve.rs         engine startup and public HTTP lifecycle
+│   ├── config.rs        merged-profile inspection and argv rendering
 │   ├── pull.rs          Hugging Face model selection/download command
 │   ├── ls.rs            local model listing
 │   └── rm.rs            process detection and model removal
 ├── config/
 │   ├── mod.rs           environment defaults and llama.cpp flag construction
-│   ├── yaml.rs          typed YAML profile overlay
+│   ├── layers.rs        base-profile discovery, merge, and path rebasing
+│   ├── yaml.rs          typed profile overlay
 │   └── resolve.rs       model-name and path resolution
 ├── process/
 │   ├── cli.rs           llama-cli spawn and signal behavior
@@ -58,8 +60,17 @@ src/
 ## Configuration flow
 
 Startup creates a `Config` from defaults and environment variables. For `run` and
-`serve`, a typed YAML profile may overlay it. Finally, explicit CLI values replace
-the model and device. Unknown profile fields are rejected by Serde.
+`serve`, a typed YAML profile may overlay it. A profile is loaded as a stack of
+layers: the base profile first (explicit `extends`, `--base`, a sibling
+`base.yaml`, or `$LLAMA_CONFIG_DIR/base.yaml`), then the model profile. Layers
+are deep-merged at the YAML value level, so a model only states what differs.
+Profile-relative paths are rebased to absolute paths per layer before merging.
+`extra_args` merges per flag, and `extra_args_remove` drops inherited flags.
+Finally, explicit CLI values replace the model and device. Unknown profile fields
+are rejected by Serde.
+
+`llama config` exposes the merged document and the resulting engine argv without
+starting a process.
 
 The resolved configuration builds an argument vector rather than a shell command.
 This avoids shell interpolation and preserves exact `extra_args` boundaries.

@@ -1,48 +1,29 @@
 # Run with:
 #   llama serve --config examples/ik-llama.yaml
 #   llama run --config examples/ik-llama.yaml
+#   llama config examples/ik-llama.yaml --args
+#
+# base.yaml beside this file supplies paths.models_dir, compute, sampling, and
+# the common engine block. This profile only states what differs.
+#
+# Relative paths resolve from this YAML file. Models are addressed relative to
+# paths.models_dir, so the value below is not an absolute filesystem path.
+# Use --base FILE to substitute another base layer, or --no-base to skip it.
 
-# Relative paths are resolved from this YAML file.
 paths:
-  model_dir: /models/mradermacher/Qwen3-8B-GGUF
-  model_file: Qwen3-8B-Q4_K_M.gguf
-  # bin_dir: /opt/ik_llama.cpp/build/bin
-
-compute:
-  device: gpu0
-  gpu_layers: 999
-  flash_attention: true
-  mlock: true
-  # For multiple selected devices:
-  # tensor_split: 1,1
-  # main_gpu: 0
+  model: mradermacher/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf
 
 inference:
   context_size: 32768
-  batch_size: 2048
-  threads: 8
 
-server:
-  host: 127.0.0.1
-  port: 8080
+engine:
+  ubatch_size: 256
 
 prompt:
   system: You are a helpful assistant.
-  stop: []
 
-sampling:
-  temperature: 0.7
-  max_tokens: 2048
-  context_overflow: shift
-  top_k: 40
-  top_p: 0.95
-  min_p: 0.05
-  repeat_penalty: 1.1
-
-# Escape hatch for ik_llama.cpp flags not represented above. Each item is
-# passed as one argv value; no shell parsing is performed.
-extra_args:
-  - --cache-type-k
-  - q8_0
-  - --cache-type-v
-  - q8_0
+# Escape hatch for build-specific flags not represented by typed fields. Each
+# item is passed as one argv value; no shell parsing is performed.
+# extra_args:
+#   - --cache-type-k
+#   - q8_0

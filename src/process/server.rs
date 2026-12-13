@@ -169,7 +169,7 @@ mod tests {
             unsafe { std::env::remove_var(key) };
         }
         let mut config = Config::from_env();
-        config.gpu_layers = 999;
+        config.gpu_layers = crate::config::GpuLayers::Count(999);
         config.ctx_size = 32768;
         config.batch_size = 2048;
         config.threads = 8;
@@ -191,12 +191,14 @@ mod tests {
 
     #[test]
     fn test_find_free_port_returns_valid_port() {
+        let _env = crate::test_support::lock_env();
         let port = find_free_port().expect("should find free port");
         assert!(port > 0);
     }
 
     #[test]
     fn test_find_free_port_returns_different_ports() {
+        let _env = crate::test_support::lock_env();
         let p1 = find_free_port().expect("port 1");
         let p2 = find_free_port().expect("port 2");
         // Not guaranteed but extremely likely with random OS assignment
@@ -207,6 +209,7 @@ mod tests {
 
     #[test]
     fn test_server_flags_contain_host_port() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_server_args(&config, Path::new("/models/test.gguf"), 12345);
 
@@ -225,6 +228,7 @@ mod tests {
 
     #[test]
     fn test_server_flags_contain_metrics() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_server_args(&config, Path::new("/models/test.gguf"), 8080);
         assert!(flags.contains(&"--metrics".to_string()));
@@ -232,6 +236,7 @@ mod tests {
 
     #[test]
     fn test_server_flags_contain_model() {
+        let _env = crate::test_support::lock_env();
         let config = test_config();
         let flags = build_server_args(&config, Path::new("/models/test.gguf"), 8080);
         let m_idx = flags.iter().position(|f| f == "-m").expect("has -m");

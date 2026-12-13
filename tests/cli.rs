@@ -321,3 +321,224 @@ fn test_ls_shows_models() {
         .success()
         .stdout(predicate::str::contains("test"));
 }
+
+// ─── Layered base profile tests ─────────────────────────────────────────────
+
+#[cfg(unix)]
+#[test]
+fn test_base_yaml_supplies_shared_settings_and_model_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = tmp.path().join("unsloth/gemma-4-E2B-it-GGUF");
+    std::fs::create_dir_all(&repo).unwrap();
+    let model = repo.join("gemma-4-E2B-it-UD-Q4_K_XL.gguf");
+    std::fs::write(&model, b"model").unwrap();
+
+    let binary = tmp.path().join("llama-cli");
+    let captured = tmp.path().join("arguments.txt");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$LLAMA_CAPTURE_ARGS\"\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&binary, permissions).unwrap();
+
+    std::fs::write(
+        tmp.path().join("base.yaml"),
+        format!(
+            "paths:\n  bin_dir: {}\n  models_dir: {}\ncompute:\n  device: gpu0\n  mlock: false\ninference:\n  context_size: 8192\nengine:\n  ubatch_size: 512\n  cache_type_k: q8_0\n  jinja: true\n",
+            tmp.path().display(),
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+    let profile = tmp.path().join("model.yaml");
+    std::fs::write(
+        &profile,
+        "paths:\n  model: unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf\ncompute:\n  device: gpu1\ninference:\n  context_size: 4096\n",
+    )
+    .unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .env("LLAMA_CAPTURE_ARGS", &captured)
+        .args(["run", "--config", profile.to_str().unwrap()])
+        .assert()
+        .success();
+
+    let arguments = std::fs::read_to_string(captured).unwrap();
+    assert!(arguments.contains(&format!("-m\n{}", model.display())));
+    assert!(arguments.contains("--device\nCUDA1"));
+    assert!(arguments.contains("-c\n4096"));
+    assert!(arguments.contains("--ubatch-size\n512"));
+    assert!(arguments.contains("--cache-type-k\nq8_0"));
+    assert!(arguments.contains("--jinja"));
+    assert!(arguments.contains("-fa\non"));
+}
+
+#[test]
+fn test_config_command_prints_merged_yaml() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let model = tmp.path().join("org/repo/model.gguf");
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    std::fs::write(&model, b"model").unwrap();
+    std::fs::write(
+        tmp.path().join("base.yaml"),
+        "compute:\n  device: gpu0\n  mlock: false\nengine:\n  jinja: true\n",
+    )
+    .unwrap();
+    let profile = tmp.path().join("model.yaml");
+    std::fs::write(
+        &profile,
+        format!(
+            "paths:\n  models_dir: {}\n  model: org/repo/model.gguf\ncompute:\n  gpu_layers: auto\n",
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .args(["config", profile.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("device: gpu0"))
+        .stdout(predicate::str::contains("mlock: false"))
+        .stdout(predicate::str::contains("gpu_layers: auto"))
+        .stdout(predicate::str::contains("jinja: true"))
+        .stdout(predicate::str::contains("paths:"))
+        .stdout(predicate::str::contains("model: org/repo/model.gguf"))
+        .stderr(predicate::str::contains("layers"));
+}
+
+#[test]
+fn test_config_no_base_disables_discovery() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::write(tmp.path().join("base.yaml"), "compute:\n  mlock: false\n").unwrap();
+    let profile = tmp.path().join("model.yaml");
+    std::fs::write(&profile, "compute:\n  device: gpu1\n").unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .args(["config", profile.to_str().unwrap(), "--no-base"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("device: gpu1"))
+        .stdout(predicate::str::contains("mlock").not());
+}
+
+#[test]
+fn test_config_uses_explicit_base_file() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let base = tmp.path().join("machine.yaml");
+    std::fs::write(&base, "compute:\n  mlock: false\n").unwrap();
+    let profile = tmp.path().join("model.yaml");
+    std::fs::write(&profile, "compute:\n  device: gpu1\n").unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .args([
+            "config",
+            profile.to_str().unwrap(),
+            "--base",
+            base.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("mlock: false"))
+        .stdout(predicate::str::contains("device: gpu1"));
+}
+
+#[test]
+fn test_config_defaults_to_base_yaml_in_models_dir() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        tmp.path().join("base.yaml"),
+        "compute:\n  device: gpu0\n  mlock: false\n",
+    )
+    .unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .env("LLAMA_MODELS_DIR", tmp.path().to_str().unwrap())
+        .args(["config"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("device: gpu0"))
+        .stdout(predicate::str::contains("mlock: false"));
+}
+
+#[test]
+fn test_config_args_renders_engine_argv() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let model = tmp.path().join("org/repo/model.gguf");
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    std::fs::write(&model, b"model").unwrap();
+    let profile = tmp.path().join("model.yaml");
+    std::fs::write(
+        &profile,
+        format!(
+            "paths:\n  models_dir: {}\n  model: org/repo/model.gguf\ncompute:\n  gpu_layers: auto\nengine:\n  ubatch_size: 512\n  jinja: true\n",
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .args(["config", profile.to_str().unwrap(), "--args"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("llama-server"))
+        .stdout(predicate::str::contains("-m"))
+        .stdout(predicate::str::contains("--gpu-layers auto"))
+        .stdout(predicate::str::contains("--ubatch-size 512"))
+        .stdout(predicate::str::contains("--jinja"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_base_yaml_applies_without_a_profile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let repo = tmp.path().join("org/repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let model = repo.join("model.gguf");
+    std::fs::write(&model, b"model").unwrap();
+
+    let binary = tmp.path().join("llama-cli");
+    let captured = tmp.path().join("arguments.txt");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$LLAMA_CAPTURE_ARGS\"\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&binary).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&binary, permissions).unwrap();
+
+    std::fs::write(
+        tmp.path().join("base.yaml"),
+        format!(
+            "paths:\n  bin_dir: {}\ninference:\n  context_size: 4096\nengine:\n  ubatch_size: 777\n",
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+
+    Command::cargo_bin("llama")
+        .unwrap()
+        .env("LLAMA_CAPTURE_ARGS", &captured)
+        .env("LLAMA_MODELS_DIR", tmp.path().to_str().unwrap())
+        .args(["run", "org/repo/model.gguf"])
+        .assert()
+        .success();
+
+    let arguments = std::fs::read_to_string(captured).unwrap();
+    assert!(arguments.contains("-c\n4096"), "{arguments}");
+    assert!(arguments.contains("--ubatch-size\n777"), "{arguments}");
+}

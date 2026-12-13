@@ -42,6 +42,7 @@ llama pull <org/repo:quant>                  Download a GGUF model
 llama ls                                     List downloaded models
 llama run [MODEL] [-c FILE] [--device DEV]   Start an interactive session
 llama serve [MODEL] [-c FILE] [--device DEV] Start the UI and APIs
+llama config [FILE] [--args]                 Show the merged configuration
 llama rm <MODEL>                             Remove a downloaded model
 ```
 
@@ -113,9 +114,13 @@ llama run model.gguf --device cpu
 llama run model.gguf --device gpu1
 llama run --config profiles/qwen3.yaml
 llama run another.gguf --config profiles/qwen3.yaml --device gpu0,gpu1
+llama run another.gguf --base profiles/machine.yaml
 ```
 
 The positional model and `--device` override the corresponding profile values.
+A profile beside `base.yaml` inherits the shared layer automatically. Inspect the
+result with `llama config profiles/qwen3.yaml` or
+`llama config profiles/qwen3.yaml --args`.
 
 ## Server mode
 
@@ -176,7 +181,8 @@ The wrapper's own log filter is controlled by `LLAMA_LOG` or `RUST_LOG`.
 
 The target model, KV cache, compute buffers, and any speculative draft model all
 need memory. Reduce one or more of context size, batch size, or GPU offload; adjust
-the tensor split; or remove speculative/MTP arguments from `extra_args`:
+the tensor split; or remove speculative/MTP settings (or the corresponding
+`extra_args`):
 
 ```bash
 LLAMA_CTX_SIZE=8192 LLAMA_BATCH_SIZE=512 llama serve model.gguf

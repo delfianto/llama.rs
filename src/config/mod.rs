@@ -1,3 +1,4 @@
+pub mod layers;
 pub mod resolve;
 pub mod yaml;
 
@@ -6,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::error::LlamaError;
+
+pub use layers::{BaseLayer, LoadedProfile};
 
 /// Resolved chat template source.
 #[derive(Debug, Clone)]
@@ -26,6 +29,206 @@ pub enum ComputeDevice {
     Cpu,
     /// Restrict offloading to the given llama.cpp backend device list.
     Devices(String),
+}
+
+/// Number of layers offloaded to the GPU, or engine-managed placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuLayers {
+    /// Let the engine choose placement (`--gpu-layers auto`).
+    Auto,
+    /// Offload a fixed number of layers (`-ngl N`).
+    Count(u32),
+}
+
+impl Default for GpuLayers {
+    fn default() -> Self {
+        Self::Count(999)
+    }
+}
+
+impl GpuLayers {
+    /// Fixed layer count, or `None` when placement is engine-managed.
+    pub fn count(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::Count(count) => Some(count),
+        }
+    }
+}
+
+impl fmt::Display for GpuLayers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Count(count) => write!(f, "{count}"),
+        }
+    }
+}
+
+impl FromStr for GpuLayers {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("auto") {
+            return Ok(Self::Auto);
+        }
+        value
+            .parse()
+            .map(Self::Count)
+            .map_err(|_| format!("gpu layers must be a number or 'auto', got '{value}'"))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for GpuLayers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Count(u32),
+            Mode(String),
+        }
+
+        match Repr::deserialize(deserializer)? {
+            Repr::Count(count) => Ok(Self::Count(count)),
+            Repr::Mode(mode) if mode.eq_ignore_ascii_case("auto") => Ok(Self::Auto),
+            Repr::Mode(mode) => Err(serde::de::Error::custom(format!(
+                "gpu_layers must be a number or 'auto', got '{mode}'"
+            ))),
+        }
+    }
+}
+
+/// LoRA adapter attached at launch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoraAdapter {
+    /// Resolved adapter file.
+    pub path: PathBuf,
+    /// Optional scale passed as `PATH:SCALE` to `--lora-scaled`.
+    pub scale: Option<f32>,
+}
+
+/// Speculative decoding / multi-token prediction settings.
+#[derive(Debug, Default, Clone)]
+pub struct SpeculativeArgs {
+    pub spec_type: Option<String>,
+    pub model: Option<PathBuf>,
+    pub draft_max: Option<u32>,
+    pub draft_p_min: Option<f32>,
+    pub draft_cache_type_k: Option<String>,
+    pub draft_cache_type_v: Option<String>,
+}
+
+/// Multimodal projector settings.
+#[derive(Debug, Default, Clone)]
+pub struct VisionArgs {
+    pub projector: Option<PathBuf>,
+    /// `false` emits `--no-mmproj-offload`; `None` leaves the engine default.
+    pub offload: Option<bool>,
+}
+
+/// Engine tuning flags shared by `llama-cli` and `llama-server`.
+///
+/// These are typed replacements for the long `extra_args` blocks that were
+/// repeated in every model profile. Anything not represented here still goes
+/// through `extra_args`.
+#[derive(Debug, Default, Clone)]
+pub struct EngineArgs {
+    pub load_mode: Option<String>,
+    pub split_mode: Option<String>,
+    pub ubatch_size: Option<u32>,
+    pub batch_threads: Option<u32>,
+    pub cache_type_k: Option<String>,
+    pub cache_type_v: Option<String>,
+    pub parallel: Option<u32>,
+    pub reasoning: Option<String>,
+    pub jinja: Option<bool>,
+    pub fit: Option<bool>,
+    pub fit_target: Option<u32>,
+    pub cache_ram: Option<i32>,
+    pub n_cpu_moe: Option<u32>,
+    pub speculative: SpeculativeArgs,
+    pub vision: VisionArgs,
+    pub lora: Vec<LoraAdapter>,
+}
+
+impl EngineArgs {
+    /// Append the typed engine flags in a stable order.
+    ///
+    /// Values supplied through `extra_args` are appended later by
+    /// [`Config::build_common_flags`], so an escape-hatch argument still wins.
+    pub fn push_flags(&self, flags: &mut Vec<String>) {
+        push_opt(flags, "--load-mode", self.load_mode.as_deref());
+        push_opt(flags, "--split-mode", self.split_mode.as_deref());
+        push_opt(flags, "--ubatch-size", self.ubatch_size);
+        push_opt(flags, "--threads-batch", self.batch_threads);
+        push_opt(flags, "--cache-type-k", self.cache_type_k.as_deref());
+        push_opt(flags, "--cache-type-v", self.cache_type_v.as_deref());
+        push_opt(flags, "--parallel", self.parallel);
+        push_opt(flags, "--reasoning", self.reasoning.as_deref());
+        match self.jinja {
+            Some(true) => flags.push("--jinja".to_string()),
+            Some(false) => flags.push("--no-jinja".to_string()),
+            None => {}
+        }
+        if let Some(fit) = self.fit {
+            flags.push("--fit".to_string());
+            flags.push(if fit { "on" } else { "off" }.to_string());
+        }
+        push_opt(flags, "--fit-target", self.fit_target);
+        push_opt(flags, "--cache-ram", self.cache_ram);
+        push_opt(flags, "--n-cpu-moe", self.n_cpu_moe);
+
+        if let Some(ref spec_type) = self.speculative.spec_type {
+            flags.push("--spec-type".to_string());
+            flags.push(spec_type.clone());
+        }
+        if let Some(ref model) = self.speculative.model {
+            flags.push("--model-draft".to_string());
+            flags.push(model.to_string_lossy().to_string());
+        }
+        push_opt(flags, "--spec-draft-n-max", self.speculative.draft_max);
+        if let Some(p_min) = self.speculative.draft_p_min {
+            flags.push("--spec-draft-p-min".to_string());
+            flags.push(p_min.to_string());
+        }
+        push_opt(
+            flags,
+            "--spec-draft-type-k",
+            self.speculative.draft_cache_type_k.as_deref(),
+        );
+        push_opt(
+            flags,
+            "--spec-draft-type-v",
+            self.speculative.draft_cache_type_v.as_deref(),
+        );
+
+        if let Some(ref projector) = self.vision.projector {
+            flags.push("--mmproj".to_string());
+            flags.push(projector.to_string_lossy().to_string());
+        }
+        if self.vision.offload == Some(false) {
+            flags.push("--no-mmproj-offload".to_string());
+        }
+
+        for adapter in &self.lora {
+            let path = adapter.path.to_string_lossy();
+            if let Some(scale) = adapter.scale {
+                flags.push("--lora-scaled".to_string());
+                flags.push(format!("{path}:{scale}"));
+            } else {
+                flags.push("--lora".to_string());
+                flags.push(path.into_owned());
+            }
+        }
+    }
+}
+
+fn push_opt<T: fmt::Display>(flags: &mut Vec<String>, flag: &str, value: Option<T>) {
+    if let Some(value) = value {
+        flags.push(flag.to_string());
+        flags.push(value.to_string());
+    }
 }
 
 impl ComputeDevice {
@@ -93,7 +296,7 @@ pub struct Config {
 
     // GPU / Hardware
     pub device: ComputeDevice,
-    pub gpu_layers: u32,
+    pub gpu_layers: GpuLayers,
     pub tensor_split: Option<String>,
     pub main_gpu: Option<u32>,
     pub flash_attn: bool,
@@ -130,6 +333,9 @@ pub struct Config {
     // Logging
     pub log_level: String,
 
+    // Typed engine tuning (cache types, batching, speculation, vision, LoRA)
+    pub engine: EngineArgs,
+
     // Advanced llama.cpp / ik_llama.cpp arguments
     pub extra_args: Vec<String>,
 }
@@ -155,7 +361,7 @@ impl Config {
                 env_or("LLAMA_MODELS_DIR", &default_models_dir.to_string_lossy()).as_ref(),
             ),
             device: env_parse("LLAMA_DEVICE", ComputeDevice::Auto),
-            gpu_layers: env_parse("LLAMA_GPU_LAYERS", 999),
+            gpu_layers: env_parse("LLAMA_GPU_LAYERS", GpuLayers::default()),
             tensor_split: env_opt("LLAMA_TENSOR_SPLIT"),
             main_gpu: env_opt("LLAMA_MAIN_GPU").and_then(|v| v.parse().ok()),
             flash_attn: env_bool("LLAMA_FLASH_ATTN", true),
@@ -204,6 +410,7 @@ impl Config {
             download_connections: env_parse("LLAMA_DOWNLOAD_CONNECTIONS", 4),
             hf_token: env_opt("HF_TOKEN"),
             log_level: env_or("LLAMA_LOG", "info").to_string(),
+            engine: EngineArgs::default(),
             extra_args: Vec::new(),
         }
     }
@@ -233,8 +440,6 @@ impl Config {
         let mut flags = vec![
             "-m".to_string(),
             model_path.to_string_lossy().to_string(),
-            "-ngl".to_string(),
-            self.effective_gpu_layers().to_string(),
             "-c".to_string(),
             self.ctx_size.to_string(),
             "-b".to_string(),
@@ -242,6 +447,17 @@ impl Config {
             "-t".to_string(),
             self.threads.to_string(),
         ];
+
+        match self.effective_gpu_layers() {
+            GpuLayers::Auto => {
+                flags.push("--gpu-layers".to_string());
+                flags.push("auto".to_string());
+            }
+            GpuLayers::Count(count) => {
+                flags.push("-ngl".to_string());
+                flags.push(count.to_string());
+            }
+        }
 
         if !matches!(self.device, ComputeDevice::Cpu) {
             if let ComputeDevice::Devices(ref devices) = self.device {
@@ -260,14 +476,14 @@ impl Config {
             }
         }
 
-        if !self.flash_attn {
-            flags.push("-fa".to_string());
-            flags.push("off".to_string());
-        }
+        flags.push("-fa".to_string());
+        flags.push(if self.flash_attn { "on" } else { "off" }.to_string());
 
         if self.mlock {
             flags.push("--mlock".to_string());
         }
+
+        self.engine.push_flags(&mut flags);
 
         // Sampling defaults
         if let Some(temp) = self.temperature {
@@ -321,9 +537,9 @@ impl Config {
     }
 
     /// GPU layers after applying the selected compute resource.
-    pub fn effective_gpu_layers(&self) -> u32 {
+    pub fn effective_gpu_layers(&self) -> GpuLayers {
         if matches!(self.device, ComputeDevice::Cpu) {
-            0
+            GpuLayers::Count(0)
         } else {
             self.gpu_layers
         }
@@ -421,11 +637,12 @@ mod tests {
 
     #[test]
     fn test_defaults_are_sensible() {
+        let _env = crate::test_support::lock_env();
         clear_env();
 
         let config = Config::from_env();
         assert_eq!(config.device, ComputeDevice::Auto);
-        assert_eq!(config.gpu_layers, 999);
+        assert_eq!(config.gpu_layers, GpuLayers::Count(999));
         assert_eq!(config.main_gpu, None);
         assert!(config.flash_attn);
         assert!(config.mlock);
@@ -456,6 +673,7 @@ mod tests {
 
     #[test]
     fn test_env_bool_parsing() {
+        let _env = crate::test_support::lock_env();
         assert!(env_bool("_TEST_NONEXISTENT_BOOL", true));
         assert!(!env_bool("_TEST_NONEXISTENT_BOOL", false));
 
@@ -476,6 +694,7 @@ mod tests {
 
     #[test]
     fn test_env_parse() {
+        let _env = crate::test_support::lock_env();
         unsafe { std::env::set_var("_TEST_U32", "42") };
         assert_eq!(env_parse::<u32>("_TEST_U32", 0), 42);
 
@@ -488,10 +707,11 @@ mod tests {
 
     #[test]
     fn test_common_flags_basic() {
+        let _env = crate::test_support::lock_env();
         unsafe { std::env::remove_var("LLAMA_TENSOR_SPLIT") };
         let mut config = Config::from_env();
         config.device = ComputeDevice::Auto;
-        config.gpu_layers = 999;
+        config.gpu_layers = GpuLayers::Count(999);
         config.main_gpu = None;
         config.ctx_size = 32768;
         config.batch_size = 2048;
@@ -507,14 +727,30 @@ mod tests {
         assert!(flags.contains(&"-ngl".to_string()));
         assert!(flags.contains(&"999".to_string()));
         assert!(flags.contains(&"--mlock".to_string()));
-        // flash_attn is on by default, so no -fa flag
-        assert!(!flags.contains(&"-fa".to_string()));
+        let fa_idx = flags.iter().position(|f| f == "-fa").expect("has -fa");
+        assert_eq!(flags[fa_idx + 1], "on");
         // no tensor-split when None
         assert!(!flags.contains(&"--tensor-split".to_string()));
     }
 
     #[test]
+    fn test_common_flags_auto_gpu_layers() {
+        let _env = crate::test_support::lock_env();
+        let mut config = Config::from_env();
+        config.gpu_layers = GpuLayers::Auto;
+
+        let flags = config.build_common_flags(Path::new("/models/test.gguf"));
+        let idx = flags
+            .iter()
+            .position(|f| f == "--gpu-layers")
+            .expect("has --gpu-layers");
+        assert_eq!(flags[idx + 1], "auto");
+        assert!(!flags.contains(&"-ngl".to_string()));
+    }
+
+    #[test]
     fn test_common_flags_with_tensor_split() {
+        let _env = crate::test_support::lock_env();
         let mut config = Config::from_env();
         config.tensor_split = Some("14,12".to_string());
 
@@ -526,6 +762,7 @@ mod tests {
 
     #[test]
     fn test_compute_device_parsing() {
+        let _env = crate::test_support::lock_env();
         assert_eq!("auto".parse(), Ok(ComputeDevice::Auto));
         assert_eq!("CPU".parse(), Ok(ComputeDevice::Cpu));
         assert_eq!(
@@ -545,7 +782,94 @@ mod tests {
     }
 
     #[test]
+    fn test_gpu_layers_parsing() {
+        let _env = crate::test_support::lock_env();
+        assert_eq!("auto".parse(), Ok(GpuLayers::Auto));
+        assert_eq!("AUTO".parse(), Ok(GpuLayers::Auto));
+        assert_eq!("999".parse(), Ok(GpuLayers::Count(999)));
+        assert!("many".parse::<GpuLayers>().is_err());
+
+        let auto: GpuLayers = serde_yaml_ng::from_str("auto").expect("parse auto");
+        assert_eq!(auto, GpuLayers::Auto);
+        let count: GpuLayers = serde_yaml_ng::from_str("80").expect("parse count");
+        assert_eq!(count, GpuLayers::Count(80));
+        assert!(serde_yaml_ng::from_str::<GpuLayers>("sometimes").is_err());
+    }
+
+    #[test]
+    fn test_engine_flags_are_typed() {
+        let _env = crate::test_support::lock_env();
+        let mut config = Config::from_env();
+        config.engine.load_mode = Some("mmap+mlock".to_string());
+        config.engine.split_mode = Some("layer".to_string());
+        config.engine.ubatch_size = Some(512);
+        config.engine.batch_threads = Some(16);
+        config.engine.cache_type_k = Some("q4_0".to_string());
+        config.engine.cache_type_v = Some("q4_0".to_string());
+        config.engine.parallel = Some(1);
+        config.engine.reasoning = Some("off".to_string());
+        config.engine.jinja = Some(true);
+        config.engine.fit = Some(true);
+        config.engine.fit_target = Some(768);
+        config.engine.cache_ram = Some(2048);
+        config.engine.n_cpu_moe = Some(28);
+        config.engine.speculative.spec_type = Some("draft-mtp".to_string());
+        config.engine.speculative.draft_max = Some(1);
+        config.engine.speculative.draft_p_min = Some(0.0);
+        config.engine.speculative.draft_cache_type_k = Some("q4_0".to_string());
+        config.engine.speculative.draft_cache_type_v = Some("q4_0".to_string());
+        config.engine.vision.projector = Some(PathBuf::from("/models/mmproj.gguf"));
+        config.engine.vision.offload = Some(false);
+        config.engine.lora = vec![LoraAdapter {
+            path: PathBuf::from("/models/adapter.gguf"),
+            scale: Some(0.5),
+        }];
+
+        let flags = config.build_common_flags(Path::new("/models/test.gguf"));
+
+        let check = |flag: &str| {
+            let idx = flags
+                .iter()
+                .position(|f| f == flag)
+                .unwrap_or_else(|| panic!("missing {flag} in {flags:?}"));
+            flags[idx + 1].clone()
+        };
+        assert_eq!(check("--load-mode"), "mmap+mlock");
+        assert_eq!(check("--split-mode"), "layer");
+        assert_eq!(check("--ubatch-size"), "512");
+        assert_eq!(check("--threads-batch"), "16");
+        assert_eq!(check("--cache-type-k"), "q4_0");
+        assert_eq!(check("--cache-type-v"), "q4_0");
+        assert_eq!(check("--parallel"), "1");
+        assert_eq!(check("--reasoning"), "off");
+        assert!(flags.contains(&"--jinja".to_string()));
+        assert_eq!(check("--fit"), "on");
+        assert_eq!(check("--fit-target"), "768");
+        assert_eq!(check("--cache-ram"), "2048");
+        assert_eq!(check("--n-cpu-moe"), "28");
+        assert_eq!(check("--spec-type"), "draft-mtp");
+        assert_eq!(check("--spec-draft-n-max"), "1");
+        assert_eq!(check("--spec-draft-p-min"), "0");
+        assert_eq!(check("--spec-draft-type-k"), "q4_0");
+        assert_eq!(check("--spec-draft-type-v"), "q4_0");
+        assert_eq!(check("--mmproj"), "/models/mmproj.gguf");
+        assert!(flags.contains(&"--no-mmproj-offload".to_string()));
+        assert_eq!(check("--lora-scaled"), "/models/adapter.gguf:0.5");
+    }
+
+    #[test]
+    fn test_engine_jinja_can_be_disabled() {
+        let _env = crate::test_support::lock_env();
+        let mut config = Config::from_env();
+        config.engine.jinja = Some(false);
+        let flags = config.build_common_flags(Path::new("/models/test.gguf"));
+        assert!(flags.contains(&"--no-jinja".to_string()));
+        assert!(!flags.contains(&"--jinja".to_string()));
+    }
+
+    #[test]
     fn test_common_flags_with_explicit_gpu() {
+        let _env = crate::test_support::lock_env();
         let mut config = Config::from_env();
         config.device = ComputeDevice::Devices("CUDA1".to_string());
         config.main_gpu = None;
@@ -561,9 +885,10 @@ mod tests {
 
     #[test]
     fn test_common_flags_cpu_disables_gpu_placement() {
+        let _env = crate::test_support::lock_env();
         let mut config = Config::from_env();
         config.device = ComputeDevice::Cpu;
-        config.gpu_layers = 999;
+        config.gpu_layers = GpuLayers::Count(999);
         config.main_gpu = Some(1);
         config.tensor_split = Some("1,1".to_string());
 
@@ -577,6 +902,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_with_explicit_main_gpu() {
+        let _env = crate::test_support::lock_env();
         let mut config = Config::from_env();
         config.device = ComputeDevice::Auto;
         config.main_gpu = Some(1);
@@ -591,6 +917,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_flash_attn_off() {
+        let _env = crate::test_support::lock_env();
         let mut config = Config::from_env();
         config.flash_attn = false;
 
@@ -602,6 +929,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_mlock_off() {
+        let _env = crate::test_support::lock_env();
         let mut config = Config::from_env();
         config.mlock = false;
 
@@ -611,6 +939,7 @@ mod tests {
 
     #[test]
     fn test_find_binary_with_explicit_dir() {
+        let _env = crate::test_support::lock_env();
         let config = Config {
             bin_dir: Some(PathBuf::from("/nonexistent/bin")),
             ..Config::from_env()
@@ -624,6 +953,7 @@ mod tests {
 
     #[test]
     fn test_system_prompt_file_loading() {
+        let _env = crate::test_support::lock_env();
         clear_env();
 
         // 1. File exists → use file content (trimmed)
@@ -657,6 +987,7 @@ mod tests {
 
     #[test]
     fn test_prompt_template_loading() {
+        let _env = crate::test_support::lock_env();
         clear_env();
 
         // 1. Neither set → None
@@ -689,6 +1020,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_with_sampling_params() {
+        let _env = crate::test_support::lock_env();
         clear_env();
         let mut config = Config::from_env();
         config.temperature = Some(0.7);
@@ -719,6 +1051,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_no_sampling_when_none() {
+        let _env = crate::test_support::lock_env();
         clear_env();
         let config = Config::from_env();
         let flags = config.build_common_flags(Path::new("/models/test.gguf"));
@@ -735,6 +1068,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_no_context_shift() {
+        let _env = crate::test_support::lock_env();
         clear_env();
         let mut config = Config::from_env();
         config.ctx_overflow = "stop".to_string();
@@ -745,6 +1079,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_chat_template_file() {
+        let _env = crate::test_support::lock_env();
         clear_env();
         let mut config = Config::from_env();
         config.chat_template = Some(ChatTemplate::File(PathBuf::from("/tmp/template.jinja")));
@@ -759,6 +1094,7 @@ mod tests {
 
     #[test]
     fn test_common_flags_chat_template_string() {
+        let _env = crate::test_support::lock_env();
         clear_env();
         let mut config = Config::from_env();
         config.chat_template = Some(ChatTemplate::Value("chatml".to_string()));
@@ -775,6 +1111,7 @@ mod tests {
 
     #[test]
     fn test_stop_string_parsing() {
+        let _env = crate::test_support::lock_env();
         clear_env();
 
         // Unset → empty
