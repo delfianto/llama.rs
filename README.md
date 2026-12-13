@@ -51,7 +51,7 @@ cargo install --path .
 export LLAMA_BIN_DIR=/opt/ik_llama.cpp/build/bin
 ```
 
-Repository contributors can use `just install` for the native optimized build;
+Repository contributors can use `just install` for the optimized release build;
 that recipe also requires `just` and UPX.
 
 Download and run a model:
