@@ -122,6 +122,50 @@ Engine stdout and stderr are always inherited by the terminal. The verbosity
 variable changes what llama.cpp emits; it does not control whether the wrapper
 shows that output.
 
+## Running multiple models (sidecars)
+
+`server.host` and `server.port` are ordinary profile fields. Keep a default bind
+address in `base.yaml` and override it in each model profile, then start one
+`llama serve` process per profile. The managed `llama-server` child keeps using
+a random loopback port; only the wrapper is bound to the host and port below.
+
+```yaml
+# base.yaml
+paths:
+  models_dir: /models
+
+server:
+  host: 127.0.0.1
+  port: 8080
+```
+
+```yaml
+# small.yaml
+server:
+  port: 8081
+
+paths:
+  model: unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+```
+
+```yaml
+# coder.yaml
+server:
+  port: 8082
+
+paths:
+  model: mradermacher/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf
+```
+
+```sh
+llama serve --config small.yaml
+llama serve --config coder.yaml
+```
+
+Each profile inherits the base host but replaces the port. `llama config FILE`
+prints the merged profile so you can confirm the effective bind address before
+launching.
+
 ## Schema
 
 Every section is optional and unknown keys are rejected. This is the complete

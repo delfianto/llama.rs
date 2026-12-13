@@ -97,6 +97,30 @@ The base file is discovered next to the profile; `--base FILE`, `--no-base`, and
 an explicit `extends:` control the stack. See the
 [configuration reference](docs/configuration.md) for the full schema.
 
+## Run several models
+
+`server.host` and `server.port` can be set in `base.yaml` and overridden per
+profile, so each model can run as its own sidecar:
+
+```yaml
+# base.yaml
+server:
+  host: 127.0.0.1
+  port: 8080
+```
+
+```yaml
+# small.yaml
+server:
+  port: 8081
+paths:
+  model: unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf
+```
+
+```bash
+llama serve --config small.yaml   # binds 127.0.0.1:8081
+```
+
 ## Documentation
 
 - [Usage](docs/usage.md) — commands, model names, downloads, serving, and troubleshooting

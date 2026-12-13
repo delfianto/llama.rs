@@ -1,5 +1,8 @@
 # Shared defaults for the profiles in this directory.
 #
+# `server.host` and `server.port` can be overridden per model profile when
+# running several models as sidecars.
+#
 # `llama run --config ik-llama.yaml` discovers this file automatically. Override
 # a setting in the model profile, or disable this layer with --no-base.
 # Relative paths resolve from this file, not the current working directory.
@@ -12,6 +15,10 @@ compute:
   gpu_layers: 999
   flash_attention: true
   mlock: true
+
+server:
+  host: 127.0.0.1
+  port: 8080
 
 inference:
   context_size: 32768
