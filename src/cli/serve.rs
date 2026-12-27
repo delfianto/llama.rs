@@ -77,9 +77,7 @@ pub async fn exec(config: &Config, model: &str) -> anyhow::Result<()> {
     // Run axum with graceful shutdown on Ctrl+C
     axum::serve(listener, router)
         .with_graceful_shutdown(async {
-            tokio::signal::ctrl_c()
-                .await
-                .expect("failed to listen for Ctrl+C");
+            super::shutdown_signal().await;
             output::info("Shutting down...");
         })
         .await?;

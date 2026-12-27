@@ -2,6 +2,24 @@
 
 All notable changes to `llama.rs` are documented here.
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- `llama daemon --config` serves registered profiles on loopback with one worker,
+  lazy loading, serialized requests, idle unloading and optional CUDA memory checks.
+- OpenAI chat completions support profile selection, multimodal inputs and streaming.
+- REST endpoints expose worker readiness, profile discovery, runtime state,
+  reservations and explicit loading and unloading.
+- Example daemon registry, systemd user unit and an offline lifecycle test
+  using a Python 3 fixture on Unix.
+
+### Changed
+
+- `llama serve` handles SIGTERM for supervised shutdown.
+- The live Ollama suite runs through `just test-ollama`. CLI checks use `PATH`,
+  and HTTP checks run without the Ollama executable.
+
 ## [0.2.3] - 2026-12-13
 
 ### Added

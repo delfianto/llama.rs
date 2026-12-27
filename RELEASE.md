@@ -1,45 +1,50 @@
-Release 0.2.3.
+## On-demand local inference
 
-## Highlights
+With llama.rs 0.3.0, a local application can send text and image requests to one
+stable endpoint and let the daemon manage GPU memory between jobs. The daemon
+starts without loading weights and runs at most one llama.cpp worker at a time.
 
-- Shared configuration layer: keep machine defaults in `base.yaml` and let each
-  model profile state only what differs. Profiles are discovered beside the
-  profile, loaded with `--base FILE`, from `$LLAMA_CONFIG_DIR`, or chained with
-  `extends:`.
-- `llama config [FILE] [--args]` prints the merged configuration and the exact
-  engine argv that will be launched.
-- New typed `engine`, `speculative`, `vision`, and `lora` sections, `paths.model`
-  resolution, `gpu_layers: auto`, and explicit `-fa on`.
-- `extra_args` now merges by flag, with `extra_args_remove` to override a single
-  flag without repeating the whole block.
+### What’s new
 
-## Install
+- Select a registered YAML profile with the OpenAI chat `model` field. The daemon
+  loads it on demand, reuses it for subsequent requests and unloads it after the
+  configured idle timeout. Streaming and structured JSON requests are supported.
+- Discover profiles with `GET /v1/models`, inspect the worker with `GET /api/runtime`,
+  and preload or release it with `POST /api/load` and `POST /api/unload`.
+- Reserve a profile for up to an hour during a captioning batch. Active streams
+  block unloading. Optional NVIDIA memory checks run before worker startup.
+- Check supervisor liveness at `/health` and worker readiness at `/ready`.
+  Both daemon and foreground serving handle SIGTERM.
+- Run the optional Ollama compatibility suite with `just test-ollama`.
+  The three CLI tests find `ollama` on `PATH`. The six HTTP checks only need a live server.
 
-```bash
-sudo pacman -U llama.rs-0.2.3-1-x86_64.pkg.tar.zst
+### Getting started
+
+Install the Arch Linux x86-64 package from this release or build the source archive
+with Rust 1.100.1 or newer.
+
+```sh
+sudo pacman -U llama.rs-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
-## Package
+The package installs `/usr/bin/llama`. Install llama.cpp and supply your own
+weights and projector files separately. Adapt the
+[registry](https://github.com/delfianto/llama.rs/blob/v0.3.0/examples/daemon.yaml)
+to your existing profiles, then run
 
-- Package: `llama.rs`
-- Version: `0.2.3-1`
-- Architecture: `x86_64`
-- Installs: `/usr/bin/llama`
-- Package group: `tc`
-
-The package belongs to the `tc` group. To hold these locally built packages at their
-installed version, add this to `/etc/pacman.conf`:
-
-```ini
-IgnoreGroup = tc
+```sh
+llama daemon --config /path/to/daemon.yaml
 ```
 
-## Contents
+See the [REST guide](https://github.com/delfianto/llama.rs/blob/v0.3.0/docs/api.md#on-demand-inference)
+and [systemd user unit](https://github.com/delfianto/llama.rs/blob/v0.3.0/examples/llama.service).
+For the Arch package, set the unit's executable path to `/usr/bin/llama`.
 
-- Installs the `llama` client to `/usr/bin`.
-- `llama-server` and `llama-cli` are provided separately by llama.cpp.
+### Upgrade notes
 
-## Notes
+Existing `llama serve` commands and model profiles continue to work. Keep using
+`serve` for the web UI, Ollama API and native llama.cpp routes. Daemon mode is
+opt-in, loopback-only and unauthenticated. A profile switch stops the old worker
+before loading the next one. Release the worker before handing the GPU to a trainer.
 
-Install `llama-server`/`llama-cli` from llama.cpp separately; the package only ships
-the client. See [CHANGELOG.md](CHANGELOG.md) for the full change list.
+[Full changelog](https://github.com/delfianto/llama.rs/compare/v0.2.3...v0.3.0)

@@ -124,3 +124,54 @@ The proxy has permissive CORS and no authentication or rate limiting. Do not bin
 it to an untrusted network or publish it directly to the internet. If remote
 access is required, place it behind an authenticated reverse proxy and restrict
 network access.
+
+## On-demand inference
+
+Run `llama daemon --config /path/to/daemon.yaml` to keep a loopback endpoint
+available with zero or one loaded model. The [registry example](../examples/daemon.yaml)
+expects five existing ComfyUI profiles. Adjust names and paths before starting.
+Relative profile paths resolve beside the registry. Each profile uses normal
+`base.yaml` inheritance. The daemon owns the public port and picks a private
+worker port independently of the profile's standalone server settings.
+
+| Route | Behavior |
+| --- | --- |
+| GET /health | Supervisor is running, including when idle |
+| GET /ready | Current worker health, or 503 without an available worker |
+| GET /props | Active llama.cpp properties for path and modality verification |
+| GET /api/runtime | State, profile, uptime, queue depth and active requests, plus PID, logical device and reservation when loaded |
+| GET /api/profiles or /v1/models | Registered IDs and configured capabilities inferred from projector settings |
+| POST /api/load | Load a registered profile, optionally reserving it |
+| POST /api/unload | Release an inactive worker, including any reservation. Busy returns 409 |
+| POST /v1/chat/completions | Select by registered model ID and forward OpenAI JSON, including images, schemas and streaming |
+
+```sh
+base=http://127.0.0.1:8090
+curl "$base/api/profiles"
+curl --json '{"profile":"captioner-e4b","reserve_seconds":600}' "$base/api/load"
+curl "$base/props"
+curl --json '{"model":"captioner-e4b","messages":[{"role":"user","content":"Hello"}],"stream":false}' "$base/v1/chat/completions"
+curl -X POST "$base/api/unload"
+```
+
+Preloading is optional. Set `allow_load` to false in chat JSON for an already
+verified worker. A different active profile then returns 409. Unknown IDs
+return 404. Requests wait serially through the end of each response stream.
+A full waiting queue returns 429. JSON request bodies are limited to 32 MiB.
+A reservation of up to 3600 seconds blocks other profiles and idle expiry.
+It does not prevent explicit release. Unload before training and suspend
+inference callers if the GPU must stay free.
+
+A profile switch stops the old worker before checking free memory and starting
+the next one. A failed start leaves the daemon idle. Nonzero `min_free_mib`
+requires a single CUDA device and `nvidia-smi`. The check follows the process's
+`CUDA_VISIBLE_DEVICES` ordering. Thresholds are admission checks and cannot
+guarantee the model will fit. Omit this field for CPU profiles.
+
+For a user service, install [llama.service](../examples/llama.service) under
+`~/.config/systemd/user/`, create `~/.cache/llama-daemon`, and place the registry
+at `~/.config/llama/daemon.yaml`. Update the executable path and GPU environment
+as needed. Run `systemctl --user daemon-reload` followed by
+`systemctl --user enable --now llama.service`. Restart after registry changes.
+Only trusted local clients should have access. The daemon has no authentication.
+Use `llama serve` for the UI, Ollama translation and native route passthrough.

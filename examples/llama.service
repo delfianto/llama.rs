@@ -1,0 +1,15 @@
+[Unit]
+Description=Local llama.rs inference supervisor
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.cache/llama-daemon
+ExecStart=%h/.local/bin/llama daemon --config %h/.config/llama/daemon.yaml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=mixed
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

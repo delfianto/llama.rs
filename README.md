@@ -13,6 +13,7 @@ output.
 ## Features
 
 - Run local GGUF models interactively or as an HTTP service.
+- Use [daemon mode](docs/api.md#on-demand-inference) for serial profile switching, GPU checks and idle unloading.
 - Keep shared engine settings in `base.yaml` and only model-specific differences
   in each YAML profile.
 - Inspect the merged configuration and engine argv with `llama config`.
@@ -32,7 +33,7 @@ previous package, answer `y`. You can also build the package from the
 checksum-verified release archive with `makepkg -si`:
 
 ```sh
-git clone --branch v0.2.3 https://github.com/delfianto/llama.rs.git
+git clone --branch v0.3.0 https://github.com/delfianto/llama.rs.git
 cd llama.rs/arch
 makepkg -si
 ```
@@ -130,9 +131,9 @@ llama serve --config small.yaml   # binds 127.0.0.1:8081
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md). Latest: **0.2.3** adds the layered `base.yaml`
-configuration, `llama config` inspection, typed `engine` / `speculative` /
-`vision` / `lora` sections, and `paths.model` resolution.
+Version **0.3.0** adds on-demand inference with a local profile registry,
+automatic idle unloading and a REST API for managing one worker.
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Scope
 

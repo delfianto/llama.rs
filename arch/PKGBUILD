@@ -1,5 +1,5 @@
 pkgname=llama.rs
-pkgver=0.2.3
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Ollama-style CLI wrapper for llama.cpp'
 arch=('x86_64')
@@ -13,7 +13,7 @@ PKGDEST="$startdir/pkg"
 SRCDEST="$startdir/src"
 BUILDDIR="$startdir/src/build"
 source=("$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
-sha256sums=('9fab480cd8064b59130d6334c03903b13917d18ef390ca511e29402bf9c375dc')
+sha256sums=('3a0575b1991692d6b6267dc8d51731a022902c61d8a43af6a71b9822cf9e8ac0')
 
 build() {
     mkdir -p "$startdir/pkg"

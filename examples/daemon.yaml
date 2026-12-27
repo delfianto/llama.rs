@@ -1,0 +1,26 @@
+# Place beside the ComfyUI runtime profiles.
+listen: 127.0.0.1:8090
+queue_limit: 32
+startup_timeout_seconds: 180
+shutdown_timeout_seconds: 10
+profiles:
+  assistant:
+    config: comfyui-assistant.yaml
+    idle_timeout_seconds: 120
+    min_free_mib: 6144
+  captioner-e2b:
+    config: comfyui-captioner-e2b.yaml
+    idle_timeout_seconds: 300
+    min_free_mib: 6144
+  captioner-e4b:
+    config: comfyui-captioner-e4b.yaml
+    idle_timeout_seconds: 600
+    min_free_mib: 7168
+  captioner-12b:
+    config: comfyui-captioner-12b.yaml
+    idle_timeout_seconds: 300
+    min_free_mib: 10240
+  captioner-26b:
+    config: comfyui-captioner-26b-a4b.yaml
+    idle_timeout_seconds: 300
+    min_free_mib: 10240

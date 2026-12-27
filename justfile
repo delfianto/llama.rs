@@ -49,8 +49,8 @@ links := ""
 # Safe unit gate (`just test`). Override when bare `cargo test` is unsafe
 # (e.g. llama.rs pulls live_* integration binaries).
 #   default:  test_unit := "cargo test"
-#   llama.rs: test_unit := "cargo test --lib --test cli --test api -- --test-threads=1"
-test_unit := "cargo test --lib --test cli --test api -- --test-threads=1"
+#   llama.rs: test_unit := "cargo test --lib --test cli --test api --test daemon -- --test-threads=1"
+test_unit := "cargo test --lib --test cli --test api --test daemon -- --test-threads=1"
 
 # Integration / live suite (`just test --integration` / `--run-all`).
 # Empty = those flags error (most repos). Set only when a real suite exists:
@@ -350,4 +350,4 @@ test-download:
     cargo test --test live_download
 
 test-ollama:
-    cargo test --test live_ollama_cli
+    cargo test --test live_ollama_cli -- --ignored

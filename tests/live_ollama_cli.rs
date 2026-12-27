@@ -6,9 +6,9 @@
 //!
 //! Requires:
 //!   1. llama-server running on localhost:8080
-//!   2. ollama binary at /opt/homebrew/bin/ollama
+//!   2. For the three CLI tests, an executable `ollama` on `PATH`
 //!
-//! Run with: cargo test --test `live_ollama_cli`
+//! Run with `just test-ollama` or `cargo test --test live_ollama_cli -- --ignored`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,9 +17,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 const LLAMA_SERVER_URL: &str = "http://127.0.0.1:8080";
-const OLLAMA_BIN: &str = "/opt/homebrew/bin/ollama";
 
-async fn require_deps() {
+async fn require_server() {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
@@ -32,11 +31,6 @@ async fn require_deps() {
         Ok(resp) if resp.status().is_success() => {}
         _ => panic!("llama-server not reachable at {LLAMA_SERVER_URL}"),
     }
-
-    assert!(
-        std::path::Path::new(OLLAMA_BIN).exists(),
-        "ollama binary not found at {OLLAMA_BIN}"
-    );
 }
 
 async fn get_model_name() -> String {
@@ -83,26 +77,18 @@ async fn ollama_with_timeout(
     args: &[&str],
     timeout_secs: u64,
 ) -> Option<std::process::Output> {
-    let addr_str = format!("http://{addr}");
-    let args: Vec<String> = args.iter().map(std::string::ToString::to_string).collect();
+    let binary = which::which("ollama").expect("CLI tests require an executable `ollama` on PATH");
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .args(args)
+        .env("OLLAMA_HOST", format!("http://{addr}"))
+        .env("OLLAMA_NOPRUNE", "1")
+        .kill_on_drop(true);
 
-    tokio::time::timeout(Duration::from_secs(timeout_secs), async move {
-        tokio::task::spawn_blocking(move || {
-            std::process::Command::new(OLLAMA_BIN)
-                .args(&args)
-                .env("OLLAMA_HOST", &addr_str)
-                // Prevent ollama from trying to start its own server
-                .env("OLLAMA_NOPRUNE", "1")
-                .output()
-                .ok()
-        })
+    tokio::time::timeout(Duration::from_secs(timeout_secs), command.output())
         .await
         .ok()
-        .flatten()
-    })
-    .await
-    .ok()
-    .flatten()
+        .map(|result| result.expect("failed to execute ollama"))
 }
 
 fn stdout_str(output: &std::process::Output) -> String {
@@ -118,8 +104,9 @@ fn stderr_str(output: &std::process::Output) -> String {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires a live llama-server and ollama on PATH"]
 async fn test_ollama_cli_list() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
 
     let output = ollama_with_timeout(addr, &["list"], 10).await;
@@ -154,8 +141,9 @@ async fn test_ollama_cli_list() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires a live llama-server and ollama on PATH"]
 async fn test_ollama_cli_show() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
     let model_name = get_model_name().await;
 
@@ -182,8 +170,9 @@ async fn test_ollama_cli_show() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
+#[ignore = "requires a live llama-server and ollama on PATH"]
 async fn test_ollama_cli_run() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
     let model_name = get_model_name().await;
 
@@ -215,8 +204,9 @@ async fn test_ollama_cli_run() {
 
 /// HEAD / — ollama CLI connectivity check
 #[tokio::test]
+#[ignore = "requires a live llama-server"]
 async fn test_ollama_head_root() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
 
     let client = reqwest::Client::new();
@@ -226,8 +216,9 @@ async fn test_ollama_head_root() {
 
 /// GET /api/version — ollama CLI version check
 #[tokio::test]
+#[ignore = "requires a live llama-server"]
 async fn test_ollama_api_version() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
 
     let client = reqwest::Client::new();
@@ -243,8 +234,9 @@ async fn test_ollama_api_version() {
 
 /// GET /api/tags — format validation
 #[tokio::test]
+#[ignore = "requires a live llama-server"]
 async fn test_ollama_api_tags_format() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
 
     let client = reqwest::Client::new();
@@ -276,8 +268,9 @@ async fn test_ollama_api_tags_format() {
 
 /// POST /api/show — with name field (as ollama CLI sends it)
 #[tokio::test]
+#[ignore = "requires a live llama-server"]
 async fn test_ollama_api_show_with_name_field() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
     let model_name = get_model_name().await;
 
@@ -304,8 +297,9 @@ async fn test_ollama_api_show_with_name_field() {
 
 /// POST /api/chat streaming — format validation
 #[tokio::test]
+#[ignore = "requires a live llama-server"]
 async fn test_ollama_api_chat_streaming_format() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
     let model_name = get_model_name().await;
 
@@ -351,8 +345,9 @@ async fn test_ollama_api_chat_streaming_format() {
 
 /// POST /api/generate — what ollama run actually sends
 #[tokio::test]
+#[ignore = "requires a live llama-server"]
 async fn test_ollama_api_generate_as_cli_sends() {
-    require_deps().await;
+    require_server().await;
     let addr = start_proxy().await;
     let model_name = get_model_name().await;
 

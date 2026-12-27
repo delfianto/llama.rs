@@ -91,6 +91,11 @@ struct ComputeArgs {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Supervise one on-demand inference worker from a local registry
+    Daemon {
+        #[arg(short, long)]
+        config: PathBuf,
+    },
     /// Start interactive REPL with a model
     Run {
         /// Model spec or path (e.g., org/repo:quant, org/file.gguf, /absolute/path.gguf)
@@ -155,6 +160,7 @@ async fn main() {
     let mut config = config::Config::from_env();
 
     let result = match cli.command {
+        Commands::Daemon { config } => cli::daemon::exec(&config).await,
         Commands::Run { model, compute } => match prepare_execution(&mut config, model, compute) {
             Ok(model) => cli::run::exec(&config, &model).await,
             Err(error) => Err(error),
