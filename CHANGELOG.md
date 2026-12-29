@@ -2,6 +2,25 @@
 
 All notable changes to `llama.rs` are documented here.
 
+## [0.3.1] - 2026-12-29
+
+### Added
+
+- YAML profile `env:` map passes custom environment variables (e.g.
+  `QWEN4_LOOP_ADAPTER`, `QWEN4_ANTI_SPIRAL`) to child `llama-server`
+  (`serve` and `daemon`) and `llama-cli` (`run`) processes.
+- Child profiles merge `env:` keys over inherited base layers; setting a key
+  to `null` clears the inherited variable.
+- Profile validation rejects empty env keys, keys containing `=` or NUL bytes,
+  and values containing NUL bytes.
+- `llama config --args` prefixes shell-quoted `KEY=VALUE` assignments before
+  the binary command line.
+
+### Changed
+
+- Profile `env.LLAMA_LOG_VERBOSITY` overrides the default `"0"` child verbosity
+  suppression.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

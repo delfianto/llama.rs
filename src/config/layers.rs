@@ -721,4 +721,35 @@ mod tests {
         let loaded = load(&tmp.path().join("model.yaml"));
         assert_eq!(loaded.profile.extra_args[1], "org/draft.gguf");
     }
+
+    #[test]
+    fn merges_env_map_and_allows_null_override() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        write(
+            &tmp.path().join("base.yaml"),
+            "env:\n  KEEP: base\n  OVERRIDE: old\n  DROP: bye\n",
+        );
+        write(
+            &tmp.path().join("model.yaml"),
+            "env:\n  OVERRIDE: new\n  DROP: null\n  ADDED: yes\n",
+        );
+        let loaded = load(&tmp.path().join("model.yaml"));
+        assert_eq!(
+            loaded.profile.env.get("KEEP").and_then(|v| v.as_deref()),
+            Some("base")
+        );
+        assert_eq!(
+            loaded
+                .profile
+                .env
+                .get("OVERRIDE")
+                .and_then(|v| v.as_deref()),
+            Some("new")
+        );
+        assert_eq!(
+            loaded.profile.env.get("ADDED").and_then(|v| v.as_deref()),
+            Some("yes")
+        );
+        assert_eq!(loaded.profile.env.get("DROP"), Some(&None));
+    }
 }

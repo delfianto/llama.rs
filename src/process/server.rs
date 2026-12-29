@@ -53,10 +53,13 @@ pub async fn spawn_server(config: &Config, model_path: &Path) -> anyhow::Result<
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
 
-    // Suppress verbose llama.cpp logging unless user explicitly set it
-    if std::env::var("LLAMA_LOG_VERBOSITY").is_err() {
+    // Suppress verbose llama.cpp logging unless user or profile explicitly set it
+    if !config.env.contains_key("LLAMA_LOG_VERBOSITY")
+        && std::env::var("LLAMA_LOG_VERBOSITY").is_err()
+    {
         cmd.env("LLAMA_LOG_VERBOSITY", "0");
     }
+    cmd.envs(&config.env);
 
     let child = cmd.spawn()?;
 

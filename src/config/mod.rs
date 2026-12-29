@@ -2,6 +2,7 @@ pub mod layers;
 pub mod resolve;
 pub mod yaml;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -338,6 +339,9 @@ pub struct Config {
 
     // Advanced llama.cpp / ik_llama.cpp arguments
     pub extra_args: Vec<String>,
+
+    // Child-process environment variables applied to llama-server / llama-cli
+    pub env: BTreeMap<String, String>,
 }
 
 impl Config {
@@ -412,6 +416,7 @@ impl Config {
             log_level: env_or("LLAMA_LOG", "info").to_string(),
             engine: EngineArgs::default(),
             extra_args: Vec::new(),
+            env: BTreeMap::new(),
         }
     }
 

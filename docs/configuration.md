@@ -255,6 +255,12 @@ extra_args:
 extra_args_remove:
   - --fit
   - --fit-target
+
+# Environment variables passed to child llama-server / llama-cli processes.
+# Quote numbers and booleans; set a key to null in a child profile to clear it.
+env:
+  QWEN4_LOOP_ADAPTER: /path/to/qwen4_loop_adapter_v2.2.bin
+  QWEN4_ANTI_SPIRAL: "1"
 ```
 
 `engine`, `speculative`, `vision`, and `lora` are typed replacements for flags

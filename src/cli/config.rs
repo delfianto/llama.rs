@@ -76,7 +76,7 @@ pub fn exec(options: Options<'_>) -> anyhow::Result<()> {
             .find_binary("llama-server")
             .unwrap_or_else(|_| PathBuf::from("llama-server"));
         let flags = config.build_common_flags(model);
-        println!("{}", render_command(&binary, &flags));
+        println!("{}", render_command(&binary, &flags, &config.env));
     } else {
         print!("{}", loaded.merged_yaml()?);
     }
@@ -96,10 +96,18 @@ fn default_base(config: &Config) -> anyhow::Result<PathBuf> {
     }
 }
 
-fn render_command(binary: &Path, flags: &[String]) -> String {
-    std::iter::once(binary.display().to_string())
-        .chain(flags.iter().cloned())
-        .map(|argument| shell_quote(&argument))
+fn render_command(
+    binary: &Path,
+    flags: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+) -> String {
+    env.iter()
+        .map(|(key, value)| format!("{key}={}", shell_quote(value)))
+        .chain(
+            std::iter::once(binary.display().to_string())
+                .chain(flags.iter().cloned())
+                .map(|argument| shell_quote(&argument)),
+        )
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -132,5 +140,21 @@ mod tests {
     fn shell_quote_escapes_spaces_and_quotes() {
         assert_eq!(shell_quote("You are helpful."), "'You are helpful.'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn render_command_prefixes_env_assignments() {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("QWEN4_ANTI_SPIRAL".to_string(), "1".to_string());
+        env.insert("CUSTOM".to_string(), "hello world".to_string());
+        let rendered = render_command(
+            Path::new("/usr/bin/llama-server"),
+            &["-m".to_string(), "/models/a.gguf".to_string()],
+            &env,
+        );
+        assert_eq!(
+            rendered,
+            "CUSTOM='hello world' QWEN4_ANTI_SPIRAL=1 /usr/bin/llama-server -m /models/a.gguf"
+        );
     }
 }

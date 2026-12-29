@@ -4,6 +4,7 @@
 //! Profiles may inherit from a shared `base.yaml`; see
 //! [`super::layers`] for discovery and merge semantics.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -36,6 +37,10 @@ pub struct ExecutionProfile {
     pub extra_args: Vec<String>,
     /// Flags removed from inherited `extra_args` (applied while layering).
     pub extra_args_remove: Vec<String>,
+    /// Environment variables passed to child `llama-server` and `llama-cli` processes.
+    ///
+    /// Set a value to `null` in a child profile to clear an inherited variable.
+    pub env: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -229,6 +234,22 @@ impl ExecutionProfile {
             selected_dir,
             &self.extra_args,
         )?);
+        for (key, value) in &self.env {
+            if key.is_empty() || key.contains('=') || key.contains('\0') {
+                anyhow::bail!("invalid env variable name: {key:?}");
+            }
+            match value {
+                Some(val) => {
+                    if val.contains('\0') {
+                        anyhow::bail!("env variable '{key}' contains a NUL byte");
+                    }
+                    config.env.insert(key.clone(), val.clone());
+                }
+                None => {
+                    config.env.remove(key);
+                }
+            }
+        }
         Ok(profile_model)
     }
 
@@ -772,5 +793,40 @@ lora:
                 .apply(&mut config())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn applies_env_and_clears_null_entries() {
+        let _env = crate::test_support::lock_env();
+        let mut config = config();
+        config
+            .env
+            .insert("INHERITED".to_string(), "old".to_string());
+
+        let yaml = r#"
+env:
+  QWEN4_LOOP_ADAPTER: /models/qwen4_loop_adapter_v2.2.bin
+  QWEN4_ANTI_SPIRAL: "1"
+  INHERITED: null
+"#;
+        profile(yaml).apply(&mut config).unwrap();
+
+        assert_eq!(
+            config.env.get("QWEN4_LOOP_ADAPTER").map(String::as_str),
+            Some("/models/qwen4_loop_adapter_v2.2.bin")
+        );
+        assert_eq!(
+            config.env.get("QWEN4_ANTI_SPIRAL").map(String::as_str),
+            Some("1")
+        );
+        assert!(!config.env.contains_key("INHERITED"));
+    }
+
+    #[test]
+    fn rejects_invalid_env_keys() {
+        let _env = crate::test_support::lock_env();
+        for yaml in ["env:\n  '': val\n", "env:\n  'BAD=KEY': val\n"] {
+            assert!(profile(yaml).apply(&mut config()).is_err(), "{yaml}");
+        }
     }
 }
