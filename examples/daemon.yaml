@@ -1,10 +1,12 @@
 # Place beside the ComfyUI runtime profiles.
 listen: 127.0.0.1:8090
 queue_limit: 32
+max_loaded_models: 1  # Raise to keep multiple profiles loaded.
 startup_timeout_seconds: 180
 shutdown_timeout_seconds: 10
 profiles:
   assistant:
+    # force_cpu: true  # Run this profile on CPU regardless of inherited GPU settings.
     config: comfyui-assistant.yaml
     idle_timeout_seconds: 120
     min_free_mib: 6144

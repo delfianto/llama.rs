@@ -4,7 +4,7 @@ use std::process::Command;
 use tracing::debug;
 
 use super::StdProcessHandle;
-use crate::config::Config;
+use crate::config::{CPU_PLACEMENT_ENV, Config};
 
 /// Spawn llama-cli as an interactive REPL with inherited stdio.
 ///
@@ -46,6 +46,11 @@ pub fn spawn_cli(config: &Config, model_path: &Path) -> anyhow::Result<StdProces
         cmd.env("LLAMA_LOG_VERBOSITY", "0");
     }
     cmd.envs(&config.env);
+    if config.is_cpu_only() {
+        for variable in CPU_PLACEMENT_ENV {
+            cmd.env_remove(variable);
+        }
+    }
 
     let child = cmd.spawn()?;
 

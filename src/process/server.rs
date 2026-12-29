@@ -5,7 +5,7 @@ use tokio::process::Command;
 use tracing::{debug, warn};
 
 use super::AsyncProcessHandle;
-use crate::config::Config;
+use crate::config::{CPU_PLACEMENT_ENV, Config};
 use crate::error::LlamaError;
 use crate::process::health::wait_for_ready;
 
@@ -60,6 +60,11 @@ pub async fn spawn_server(config: &Config, model_path: &Path) -> anyhow::Result<
         cmd.env("LLAMA_LOG_VERBOSITY", "0");
     }
     cmd.envs(&config.env);
+    if config.is_cpu_only() {
+        for variable in CPU_PLACEMENT_ENV {
+            cmd.env_remove(variable);
+        }
+    }
 
     let child = cmd.spawn()?;
 

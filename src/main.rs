@@ -91,7 +91,7 @@ struct ComputeArgs {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Supervise one on-demand inference worker from a local registry
+    /// Supervise on-demand inference workers from a local registry
     Daemon {
         #[arg(short, long)]
         config: PathBuf,

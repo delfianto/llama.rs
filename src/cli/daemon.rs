@@ -1,16 +1,23 @@
-//! Loopback-only, single-worker inference supervisor.
+//! Loopback-only, inference supervisor.
 use crate::{
-    config::{BaseLayer, Config, LoadedProfile, resolve::resolve_model_path},
+    api::{
+        ollama,
+        types::{
+            OllamaChatRequest, OllamaGenerateRequest, OllamaShowRequest, OllamaShowResponse,
+            OllamaTagsResponse,
+        },
+    },
+    config::{BaseLayer, ComputeDevice, Config, LoadedProfile, resolve::resolve_model_path},
     process::server::{ServerState, shutdown_server, spawn_server, wait_until_ready},
 };
 use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, head, post},
 };
 use futures::StreamExt;
 use serde::Deserialize;
@@ -22,17 +29,23 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, Semaphore, watch};
+use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore, watch};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registry {
     listen: SocketAddr,
     queue_limit: usize,
+    #[serde(default = "one_worker")]
+    max_loaded_models: usize,
     startup_timeout_seconds: u64,
     shutdown_timeout_seconds: u64,
     profiles: BTreeMap<String, Profile>,
 }
+const fn one_worker() -> usize {
+    1
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
@@ -42,6 +55,8 @@ struct Profile {
     idle_timeout_seconds: u64,
     #[serde(default)]
     min_free_mib: u64,
+    #[serde(default)]
+    force_cpu: bool,
 }
 struct Worker {
     name: String,
@@ -49,13 +64,50 @@ struct Worker {
     last_used: Instant,
     reserved_until: Instant,
     device: String,
+    stopping: bool,
 }
+
+struct WorkerStatus {
+    details: Value,
+    upstream: Option<String>,
+}
+
+struct ProfileSlot {
+    worker: Arc<Mutex<Option<Worker>>>,
+    status: watch::Sender<Option<WorkerStatus>>,
+}
+
+impl ProfileSlot {
+    fn publish(&self, worker: Option<&Worker>, active: bool) {
+        self.status.send_replace(worker.map(|w| WorkerStatus {
+            details: json!({
+                "state": "ready",
+                "profile": w.name,
+                "device": w.device,
+                "pid": w.server.handle.pid,
+                "port": w.server.internal_port,
+                "active_requests": u8::from(active),
+                "reserved_seconds": w.reserved_until.saturating_duration_since(Instant::now()).as_secs()
+            }),
+            upstream: Some(w.server.internal_url.clone()),
+        }));
+    }
+
+    fn transition(&self, name: &str, state: &str) {
+        self.status.send_replace(Some(WorkerStatus {
+            details: json!({"state":state,"profile":name,"active_requests":0}),
+            upstream: None,
+        }));
+    }
+}
+
 struct Manager {
     registry: Registry,
-    slot: Arc<Mutex<Option<Worker>>>,
+    slots: BTreeMap<String, Arc<ProfileSlot>>,
     permits: Semaphore,
-    status: watch::Sender<Value>,
-    upstream: watch::Sender<Option<String>>,
+    admission: Mutex<()>,
+    // Preserve the one-worker mode's queue across different profiles.
+    serial: Option<Arc<Mutex<()>>>,
     client: reqwest::Client,
     start: Instant,
 }
@@ -69,21 +121,27 @@ fn unavailable(e: impl std::fmt::Display) -> Failure {
     error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string())
 }
 
-async fn headroom(device: &str, minimum: u64) -> anyhow::Result<()> {
-    if minimum == 0 {
+async fn headroom(config: &Config, minimum: u64) -> anyhow::Result<()> {
+    if minimum == 0 || config.is_cpu_only() {
         return Ok(());
     }
+    let device = config.device.to_string();
     let index: usize = device
         .strip_prefix("CUDA")
         .context("headroom checks need a single CUDA device")?
         .parse()?;
-    let gpu = match std::env::var("CUDA_VISIBLE_DEVICES") {
-        Ok(order) => order
+    let order = config
+        .env
+        .get("CUDA_VISIBLE_DEVICES")
+        .cloned()
+        .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
+    let gpu = match order {
+        Some(order) => order
             .split(',')
             .nth(index)
             .context("device outside CUDA_VISIBLE_DEVICES")?
             .to_owned(),
-        Err(_) => index.to_string(),
+        None => index.to_string(),
     };
     let output = tokio::time::timeout(
         Duration::from_secs(5),
@@ -109,98 +167,190 @@ async fn headroom(device: &str, minimum: u64) -> anyhow::Result<()> {
 
 // The guard stays with the response body until EOF or client disconnect.
 struct Session {
-    manager: Shared,
-    slot: tokio::sync::OwnedMutexGuard<Option<Worker>>,
+    profile: Arc<ProfileSlot>,
+    slot: OwnedMutexGuard<Option<Worker>>,
+    _serial: Option<OwnedMutexGuard<()>>,
 }
+impl Session {
+    fn active_worker(&self) -> &Worker {
+        let worker = self.slot.as_ref().expect("acquired worker");
+        self.profile.publish(Some(worker), true);
+        worker
+    }
+
+    fn hold_response(self, response: Response) -> Response {
+        response.map(|body| {
+            Body::from_stream(async_stream::stream! {
+                let _session = self;
+                let mut data = body.into_data_stream();
+                while let Some(chunk) = data.next().await {
+                    yield chunk;
+                }
+            })
+        })
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(w) = self.slot.as_mut() {
             w.last_used = Instant::now();
+            if w.stopping {
+                return;
+            }
         }
-        self.manager.publish(self.slot.as_ref(), false);
+        self.profile.publish(self.slot.as_ref(), false);
     }
 }
+
 impl Manager {
-    fn publish(&self, worker: Option<&Worker>, active: bool) {
-        let status = match worker {
-            None => json!({"state":"idle","profile":null,"active_requests":0}),
-            Some(w) => json!({
-                "state": "ready",
-                "profile": w.name,
-                "device": w.device,
-                "pid": w.server.handle.pid,
-                "active_requests": u8::from(active),
-                "reserved_seconds": w.reserved_until.saturating_duration_since(Instant::now()).as_secs()
-            }),
-        };
-        self.upstream
-            .send_replace(worker.map(|w| w.server.internal_url.clone()));
-        self.status.send_replace(status);
+    fn profile_slot(&self, name: &str) -> Result<&Arc<ProfileSlot>, Failure> {
+        self.slots
+            .get(name)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown profile"))
     }
 
-    async fn stop(&self, slot: &mut Option<Worker>) {
-        self.upstream.send_replace(None);
-        if let Some(mut worker) = slot.take() {
-            self.status.send_replace(
-                json!({"state":"unloading","profile":worker.name,"active_requests":0}),
-            );
+    fn select_slot(&self, name: Option<&str>) -> Result<Option<&Arc<ProfileSlot>>, Failure> {
+        if let Some(name) = name {
+            return self.profile_slot(name).map(Some);
+        }
+        let mut loaded = self
+            .slots
+            .values()
+            .filter(|slot| slot.status.borrow().is_some());
+        let slot = loaded.next();
+        if loaded.next().is_some() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "multiple workers; specify a profile",
+            ));
+        }
+        Ok(slot)
+    }
+
+    fn ollama_profile<'a>(&self, name: &'a str) -> Result<&'a str, Failure> {
+        if name.is_empty() {
+            return Err(error(StatusCode::BAD_REQUEST, "model required"));
+        }
+        if self.registry.profiles.contains_key(name) {
+            return Ok(name);
+        }
+        name.strip_suffix(":latest")
+            .filter(|id| self.registry.profiles.contains_key(*id))
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown profile"))
+    }
+
+    async fn stop(&self, profile: &ProfileSlot, slot: &mut Option<Worker>) {
+        if let Some(worker) = slot.as_mut() {
+            worker.stopping = true;
+            profile.transition(&worker.name, "unloading");
             shutdown_server(
                 &mut worker.server,
                 Duration::from_secs(self.registry.shutdown_timeout_seconds),
             )
             .await;
+            *slot = None;
         }
-        self.publish(None, false);
+        profile.publish(None, false);
     }
-    async fn acquire(self: &Arc<Self>, name: &str, allow_load: bool) -> Result<Session, Failure> {
-        let p = self
-            .registry
-            .profiles
-            .get(name)
-            .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown profile"))?;
+
+    async fn make_room(&self) -> Result<(), Failure> {
+        let occupied = self
+            .slots
+            .values()
+            .filter(|slot| slot.status.borrow().is_some())
+            .count();
+        if occupied < self.registry.max_loaded_models {
+            return Ok(());
+        }
+
+        let mut oldest = None;
+        for profile in self.slots.values() {
+            let Ok(mut slot) = profile.worker.try_lock() else {
+                continue;
+            };
+            let Some(worker) = slot.as_mut() else {
+                continue;
+            };
+            let dead = matches!(worker.server.handle.child.try_wait(), Ok(Some(_)));
+            if dead || worker.stopping {
+                drop(oldest);
+                self.stop(profile, &mut slot).await;
+                return Ok(());
+            }
+            if worker.reserved_until <= Instant::now()
+                && oldest
+                    .as_ref()
+                    .is_none_or(|(last, _, _)| worker.last_used < *last)
+            {
+                oldest = Some((worker.last_used, profile, slot));
+            }
+        }
+        let Some((_, profile, mut slot)) = oldest else {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "worker limit reached; loaded profiles are busy or reserved",
+            ));
+        };
+        self.stop(profile, &mut slot).await;
+        Ok(())
+    }
+
+    async fn acquire(&self, name: &str, allow_load: bool) -> Result<Session, Failure> {
+        let profile = self.profile_slot(name)?.clone();
+        let p = &self.registry.profiles[name];
         let permit = self
             .permits
             .try_acquire()
             .map_err(|_| error(StatusCode::TOO_MANY_REQUESTS, "queue full"))?;
-        let mut session = Session {
-            manager: self.clone(),
-            slot: self.slot.clone().lock_owned().await,
+        let serial = match &self.serial {
+            Some(lock) => Some(lock.clone().lock_owned().await),
+            None => None,
         };
-        drop(permit);
+        let mut session = Session {
+            slot: profile.worker.clone().lock_owned().await,
+            profile,
+            _serial: serial,
+        };
+
         if let Some(w) = session.slot.as_mut() {
-            if w.server
+            if w.stopping {
+                self.stop(&session.profile, &mut session.slot).await;
+            } else if w
+                .server
                 .handle
                 .child
                 .try_wait()
                 .map_err(unavailable)?
                 .is_none()
             {
-                if w.name == name {
-                    return Ok(session);
-                }
-                if w.reserved_until > Instant::now() {
-                    return Err(error(StatusCode::CONFLICT, "profile reserved"));
-                }
+                return Ok(session);
             } else {
-                *session.slot = None;
+                session.slot.take();
+                session.profile.publish(None, false);
             }
         }
         if !allow_load {
             return Err(error(StatusCode::CONFLICT, "profile is not loaded"));
         }
+
         let mut cfg = Config::from_env();
         let spec = LoadedProfile::load(&p.config, BaseLayer::Auto)
             .and_then(|l| l.profile.apply(&mut cfg))
             .map_err(unavailable)?
             .ok_or_else(|| unavailable("missing paths.model"))?;
+        if p.force_cpu {
+            cfg.device = ComputeDevice::Cpu;
+        }
         let path = resolve_model_path(&cfg.models_dir, &spec).map_err(unavailable)?;
-        self.stop(&mut session.slot).await;
-        self.status
-            .send_replace(json!({"state":"loading","profile":name,"active_requests":0}));
-        let device = cfg.device.to_string();
-        headroom(&device, p.min_free_mib)
-            .await
-            .map_err(unavailable)?;
+
+        // Serialize cold starts through readiness so their memory checks see
+        // allocations from the previous start and their port picks cannot race.
+        let _admission = self.admission.lock().await;
+        drop(permit);
+        self.make_room().await?;
+        session.profile.transition(name, "loading");
+        headroom(&cfg, p.min_free_mib).await.map_err(unavailable)?;
         let mut server = spawn_server(&cfg, &path).await.map_err(unavailable)?;
         if let Err(e) = wait_until_ready(
             &mut server,
@@ -220,27 +370,34 @@ impl Manager {
             server,
             last_used: Instant::now(),
             reserved_until: Instant::now(),
-            device,
+            device: cfg.device.to_string(),
+            stopping: false,
         });
+        session.profile.publish(session.slot.as_ref(), false);
         Ok(session)
     }
+
     async fn maintain(&self) {
-        let Ok(mut slot) = self.slot.try_lock() else {
-            return;
-        };
-        if let Some(w) = slot.as_mut() {
-            if matches!(w.server.handle.child.try_wait(), Ok(Some(_)))
-                || (w.reserved_until <= Instant::now()
-                    && w.last_used.elapsed().as_secs()
-                        >= self.registry.profiles[&w.name].idle_timeout_seconds)
-            {
-                self.stop(&mut slot).await;
-            } else {
-                self.publish(Some(w), false);
+        for (name, profile) in &self.slots {
+            let Ok(mut slot) = profile.worker.try_lock() else {
+                continue;
+            };
+            if let Some(w) = slot.as_mut() {
+                if w.stopping
+                    || matches!(w.server.handle.child.try_wait(), Ok(Some(_)))
+                    || (w.reserved_until <= Instant::now()
+                        && w.last_used.elapsed().as_secs()
+                            >= self.registry.profiles[name].idle_timeout_seconds)
+                {
+                    self.stop(profile, &mut slot).await;
+                } else {
+                    profile.publish(Some(w), false);
+                }
             }
         }
     }
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Load {
@@ -260,23 +417,69 @@ async fn load(State(m): State<Shared>, Json(req): Json<Load>) -> Result<Json<Val
     w.reserved_until = w
         .reserved_until
         .max(Instant::now() + Duration::from_secs(req.reserve_seconds.into()));
-    m.publish(Some(w), false);
-    Ok(Json(m.status.borrow().clone()))
+    s.profile.publish(Some(w), false);
+    let status = s.profile.status.borrow();
+    Ok(Json(
+        status.as_ref().expect("published worker").details.clone(),
+    ))
 }
-async fn unload(State(m): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, Failure> {
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileSelection {
+    profile: String,
+}
+
+async fn unload(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    request: Option<Json<ProfileSelection>>,
+) -> Result<Json<Value>, Failure> {
     // A simple browser POST can bypass CORS preflight.
     if headers.contains_key("origin") {
         return Err(error(StatusCode::FORBIDDEN, "browser unload disabled"));
     }
-    let mut slot = m
-        .slot
-        .try_lock()
-        .map_err(|_| error(StatusCode::CONFLICT, "worker busy"))?;
-    m.stop(&mut slot).await;
+    if let Some(profile) = m.select_slot(request.as_ref().map(|Json(r)| r.profile.as_str()))? {
+        let mut slot = profile
+            .worker
+            .try_lock()
+            .map_err(|_| error(StatusCode::CONFLICT, "worker busy"))?;
+        m.stop(profile, &mut slot).await;
+    }
     Ok(Json(json!({"state":"idle"})))
 }
+
 async fn runtime(State(m): State<Shared>) -> Json<Value> {
-    let mut v = m.status.borrow().clone();
+    let workers: Vec<_> = m
+        .slots
+        .values()
+        .filter_map(|slot| {
+            slot.status
+                .borrow()
+                .as_ref()
+                .map(|status| status.details.clone())
+        })
+        .collect();
+    let mut v = match workers.as_slice() {
+        [] => json!({"state":"idle","profile":null,"active_requests":0}),
+        [worker] => worker.clone(),
+        _ => {
+            let state = if workers.iter().any(|w| w["state"] == "ready") {
+                "ready"
+            } else if workers.iter().any(|w| w["state"] == "loading") {
+                "loading"
+            } else {
+                "unloading"
+            };
+            let active = workers
+                .iter()
+                .filter_map(|w| w["active_requests"].as_u64())
+                .sum::<u64>();
+            json!({"state":state,"profile":null,"active_requests":active})
+        }
+    };
+    v["workers"] = json!(workers);
+    v["max_loaded_models"] = json!(m.registry.max_loaded_models);
     v["uptime_seconds"] = json!(m.start.elapsed().as_secs());
     v["queued"] = json!(m.registry.queue_limit - m.permits.available_permits());
     Json(v)
@@ -296,18 +499,87 @@ async fn profiles(State(m): State<Shared>) -> Json<Value> {
                 "id": id, "object": "model", "owned_by": "local",
                 "capabilities": capabilities,
                 "idle_timeout_seconds": p.idle_timeout_seconds,
-                "min_free_mib": p.min_free_mib
+                "min_free_mib": p.min_free_mib,
+                "force_cpu": p.force_cpu
             })
         })
         .collect();
     Json(json!({"object":"list","data": data}))
 }
 
-async fn probe(m: Shared, path: &str) -> Result<Response, Failure> {
+async fn ollama_tags(State(m): State<Shared>) -> Json<OllamaTagsResponse> {
+    let profiles = &m.registry.profiles;
+    let models = profiles
+        .keys()
+        .map(|id| {
+            let name = format!("{id}:latest");
+            if id.rsplit('/').next().is_some_and(|part| part.contains(':'))
+                || profiles.contains_key(&name)
+            {
+                ollama::model_info(id.clone())
+            } else {
+                ollama::model_info(name)
+            }
+        })
+        .collect();
+    Json(OllamaTagsResponse { models })
+}
+
+async fn ollama_show(
+    State(m): State<Shared>,
+    Json(request): Json<OllamaShowRequest>,
+) -> Result<Json<OllamaShowResponse>, Failure> {
+    let name = m.ollama_profile(request.model_name())?;
+    Ok(Json(ollama::show_model(name)))
+}
+
+async fn ollama_chat(
+    State(m): State<Shared>,
+    Json(mut request): Json<OllamaChatRequest>,
+) -> Result<Response, Failure> {
+    let profile = m.ollama_profile(&request.model)?.to_owned();
+    let requested_model = std::mem::replace(&mut request.model, profile);
+    let session = m.acquire(&request.model, true).await?;
+    let worker = session.active_worker();
+    let response = ollama::chat_on(
+        &m.client,
+        &worker.server.internal_url,
+        &requested_model,
+        &request,
+    )
+    .await
+    .map_err(|status| error(status, "model request failed"))?;
+    Ok(session.hold_response(response))
+}
+
+async fn ollama_generate(
+    State(m): State<Shared>,
+    Json(mut request): Json<OllamaGenerateRequest>,
+) -> Result<Response, Failure> {
+    let profile = m.ollama_profile(&request.model)?.to_owned();
+    let requested_model = std::mem::replace(&mut request.model, profile);
+    let session = m.acquire(&request.model, true).await?;
+    let worker = session.active_worker();
+    let response = ollama::generate_on(
+        &m.client,
+        &worker.server.internal_url,
+        &requested_model,
+        &request,
+    )
+    .await
+    .map_err(|status| error(status, "model request failed"))?;
+    Ok(session.hold_response(response))
+}
+
+async fn probe(m: Shared, path: &str, profile: Option<&str>) -> Result<Response, Failure> {
     let url = m
-        .upstream
-        .borrow()
-        .clone()
+        .select_slot(profile)?
+        .and_then(|slot| {
+            slot.status
+                .borrow()
+                .as_ref()
+                .and_then(|status| status.upstream.clone())
+        })
         .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "no model loaded"))?;
     let res = m
         .client
@@ -333,8 +605,7 @@ async fn chat(State(m): State<Shared>, Json(mut body): Json<Value>) -> Result<Re
         .as_str()
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "model required"))?;
     let session = m.acquire(name, allow).await?;
-    let w = session.slot.as_ref().expect("acquired worker");
-    m.publish(Some(w), true);
+    let w = session.active_worker();
     let upstream = m
         .client
         .post(format!("{}/v1/chat/completions", w.server.internal_url))
@@ -344,18 +615,46 @@ async fn chat(State(m): State<Shared>, Json(mut body): Json<Value>) -> Result<Re
         .map_err(unavailable)?;
     let status = upstream.status();
     let headers = upstream.headers().get("content-type").cloned();
-    let stream = async_stream::stream! {
-        let _session = session;
-        let mut data = upstream.bytes_stream();
-        while let Some(chunk) = data.next().await {
-            yield chunk;
-        }
-    };
-    let mut response = (status, Body::from_stream(stream)).into_response();
+    let mut response = (status, Body::from_stream(upstream.bytes_stream())).into_response();
     if let Some(value) = headers {
         response.headers_mut().insert("content-type", value);
     }
-    Ok(response)
+    Ok(session.hold_response(response))
+}
+
+fn build_router(manager: Shared) -> Router {
+    Router::new()
+        .route("/", head(|| async { StatusCode::OK }))
+        .route("/health", get(|| async { StatusCode::OK }))
+        .route(
+            "/ready",
+            get(
+                |State(m), Query(q): Query<BTreeMap<String, String>>| async move {
+                    probe(m, "/health", q.get("profile").map(String::as_str)).await
+                },
+            ),
+        )
+        .route(
+            "/props",
+            get(
+                |State(m), Query(q): Query<BTreeMap<String, String>>| async move {
+                    probe(m, "/props", q.get("profile").map(String::as_str)).await
+                },
+            ),
+        )
+        .route("/api/runtime", get(runtime))
+        .route("/api/profiles", get(profiles))
+        .route("/v1/models", get(profiles))
+        .route("/api/load", post(load))
+        .route("/api/unload", post(unload))
+        .route("/api/version", get(ollama::version))
+        .route("/api/tags", get(ollama_tags))
+        .route("/api/show", post(ollama_show))
+        .route("/api/chat", post(ollama_chat))
+        .route("/api/generate", post(ollama_generate))
+        .route("/v1/chat/completions", post(chat))
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .with_state(manager)
 }
 
 pub async fn exec(path: &Path) -> anyhow::Result<()> {
@@ -367,6 +666,10 @@ pub async fn exec(path: &Path) -> anyhow::Result<()> {
     ensure!(
         (1..=1024).contains(&registry.queue_limit) && !registry.profiles.is_empty(),
         "invalid queue or empty registry"
+    );
+    ensure!(
+        registry.max_loaded_models > 0,
+        "max_loaded_models must be positive"
     );
     for p in registry.profiles.values_mut() {
         p.config = path.parent().unwrap_or(Path::new(".")).join(&p.config);
@@ -380,31 +683,30 @@ pub async fn exec(path: &Path) -> anyhow::Result<()> {
         "invalid worker timeouts"
     );
     let listener = tokio::net::TcpListener::bind(registry.listen).await?;
+    let slots = registry
+        .profiles
+        .keys()
+        .map(|name| {
+            let slot = ProfileSlot {
+                worker: Arc::new(Mutex::new(None)),
+                status: watch::channel(None).0,
+            };
+            (name.clone(), Arc::new(slot))
+        })
+        .collect();
     let m = Arc::new(Manager {
         permits: Semaphore::new(registry.queue_limit),
+        serial: (registry.max_loaded_models == 1).then(|| Arc::new(Mutex::new(()))),
         registry,
-        slot: Arc::new(Mutex::new(None)),
-        status: watch::channel(Value::Null).0,
-        upstream: watch::channel(None).0,
+        slots,
+        admission: Mutex::new(()),
         client: reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()?,
         start: Instant::now(),
     });
-    m.publish(None, false);
-    let app = Router::new()
-        .route("/health", get(|| async { StatusCode::OK }))
-        .route("/ready", get(|State(m)| probe(m, "/health")))
-        .route("/props", get(|State(m)| probe(m, "/props")))
-        .route("/api/runtime", get(runtime))
-        .route("/api/profiles", get(profiles))
-        .route("/v1/models", get(profiles))
-        .route("/api/load", post(load))
-        .route("/api/unload", post(unload))
-        .route("/v1/chat/completions", post(chat))
-        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
-        .with_state(m.clone());
+    let app = build_router(m.clone());
     let manager = m.clone();
     let monitor = tokio::spawn(async move {
         loop {
@@ -417,6 +719,11 @@ pub async fn exec(path: &Path) -> anyhow::Result<()> {
         .with_graceful_shutdown(super::shutdown_signal())
         .await;
     monitor.abort();
-    m.stop(&mut *m.slot.lock().await).await;
+    let _ = monitor.await;
+    futures::future::join_all(m.slots.values().map(|profile| async {
+        let mut slot = profile.worker.lock().await;
+        m.stop(profile, &mut slot).await;
+    }))
+    .await;
     Ok(result?)
 }

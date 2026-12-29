@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use crate::config::resolve::resolve_model_path;
-use crate::config::{BaseLayer, Config, LoadedProfile};
+use crate::config::{BaseLayer, CPU_PLACEMENT_ENV, Config, LoadedProfile};
 use crate::error::output;
 
 /// Inputs for the config inspection command.
@@ -76,7 +76,12 @@ pub fn exec(options: Options<'_>) -> anyhow::Result<()> {
             .find_binary("llama-server")
             .unwrap_or_else(|_| PathBuf::from("llama-server"));
         let flags = config.build_common_flags(model);
-        println!("{}", render_command(&binary, &flags, &config.env));
+        let removed = if config.is_cpu_only() {
+            CPU_PLACEMENT_ENV
+        } else {
+            &[]
+        };
+        println!("{}", render_command(&binary, &flags, &config.env, removed));
     } else {
         print!("{}", loaded.merged_yaml()?);
     }
@@ -100,9 +105,18 @@ fn render_command(
     binary: &Path,
     flags: &[String],
     env: &std::collections::BTreeMap<String, String>,
+    removed: &[&str],
 ) -> String {
-    env.iter()
-        .map(|(key, value)| format!("{key}={}", shell_quote(value)))
+    let unset = (!removed.is_empty())
+        .then_some("env".to_owned())
+        .into_iter()
+        .chain(removed.iter().map(|key| format!("-u {key}")));
+    unset
+        .chain(
+            env.iter()
+                .filter(|(key, _)| !removed.contains(&key.as_str()))
+                .map(|(key, value)| format!("{key}={}", shell_quote(value))),
+        )
         .chain(
             std::iter::once(binary.display().to_string())
                 .chain(flags.iter().cloned())
@@ -151,6 +165,7 @@ mod tests {
             Path::new("/usr/bin/llama-server"),
             &["-m".to_string(), "/models/a.gguf".to_string()],
             &env,
+            &[],
         );
         assert_eq!(
             rendered,

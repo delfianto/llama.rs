@@ -20,6 +20,61 @@ pub enum ChatTemplate {
     Value(String),
 }
 
+// llama.cpp parses its environment before argv. Clear placement variables for
+// CPU children so inherited device names and cumulative buffer overrides cannot win.
+pub(crate) const CPU_PLACEMENT_ENV: &[&str] = &[
+    "LLAMA_ARG_DEVICE",
+    "LLAMA_ARG_RPC",
+    "LLAMA_ARG_N_GPU_LAYERS",
+    "LLAMA_ARG_SPLIT_MODE",
+    "LLAMA_ARG_TENSOR_SPLIT",
+    "LLAMA_ARG_MAIN_GPU",
+    "LLAMA_ARG_OVERRIDE_TENSOR",
+    "LLAMA_ARG_N_GPU_LAYERS_DRAFT",
+    "LLAMA_ARG_FIT",
+    "LLAMA_ARG_FIT_TARGET",
+    "LLAMA_ARG_FIT_CTX",
+    "LLAMA_ARG_KV_OFFLOAD",
+    "LLAMA_ARG_MMPROJ_OFFLOAD",
+    "MTMD_BACKEND_DEVICE",
+];
+
+const CPU_IGNORED_VALUE_FLAGS: &[&str] = &[
+    "-dev",
+    "--device",
+    "-ngl",
+    "--gpu-layers",
+    "--n-gpu-layers",
+    "-mg",
+    "--main-gpu",
+    "-ts",
+    "--tensor-split",
+    "-sm",
+    "--split-mode",
+    "-devd",
+    "--device-draft",
+    "--spec-draft-device",
+    "-ngld",
+    "--gpu-layers-draft",
+    "--n-gpu-layers-draft",
+    "--spec-draft-ngl",
+    "-mmdev",
+    "--mmproj-device",
+    "-ot",
+    "--override-tensor",
+    "-otd",
+    "--override-tensor-draft",
+    "--spec-draft-override-tensor",
+    "--rpc",
+    "--fit",
+    "-fit",
+    "--fit-target",
+    "-fitt",
+    "--fit-ctx",
+    "-fitc",
+];
+const CPU_IGNORED_SWITCHES: &[&str] = &["-kvo", "--kv-offload", "--mmproj-offload", "--op-offload"];
+
 /// Compute resource used by llama.cpp for model inference.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum ComputeDevice {
@@ -156,11 +211,16 @@ pub struct EngineArgs {
 impl EngineArgs {
     /// Append the typed engine flags in a stable order.
     ///
-    /// Values supplied through `extra_args` are appended later by
-    /// [`Config::build_common_flags`], so an escape-hatch argument still wins.
+    /// Values supplied through `extra_args` are appended by [`Config::build_common_flags`].
     pub fn push_flags(&self, flags: &mut Vec<String>) {
+        self.push_flags_for_device(flags, false);
+    }
+
+    fn push_flags_for_device(&self, flags: &mut Vec<String>, cpu_only: bool) {
         push_opt(flags, "--load-mode", self.load_mode.as_deref());
-        push_opt(flags, "--split-mode", self.split_mode.as_deref());
+        if !cpu_only {
+            push_opt(flags, "--split-mode", self.split_mode.as_deref());
+        }
         push_opt(flags, "--ubatch-size", self.ubatch_size);
         push_opt(flags, "--threads-batch", self.batch_threads);
         push_opt(flags, "--cache-type-k", self.cache_type_k.as_deref());
@@ -172,11 +232,13 @@ impl EngineArgs {
             Some(false) => flags.push("--no-jinja".to_string()),
             None => {}
         }
-        if let Some(fit) = self.fit {
-            flags.push("--fit".to_string());
-            flags.push(if fit { "on" } else { "off" }.to_string());
+        if !cpu_only {
+            if let Some(fit) = self.fit {
+                flags.push("--fit".to_string());
+                flags.push(if fit { "on" } else { "off" }.to_string());
+            }
+            push_opt(flags, "--fit-target", self.fit_target);
         }
-        push_opt(flags, "--fit-target", self.fit_target);
         push_opt(flags, "--cache-ram", self.cache_ram);
         push_opt(flags, "--n-cpu-moe", self.n_cpu_moe);
 
@@ -488,7 +550,8 @@ impl Config {
             flags.push("--mlock".to_string());
         }
 
-        self.engine.push_flags(&mut flags);
+        self.engine
+            .push_flags_for_device(&mut flags, self.is_cpu_only());
 
         // Sampling defaults
         if let Some(temp) = self.temperature {
@@ -536,9 +599,41 @@ impl Config {
             None => {}
         }
 
-        flags.extend(self.extra_args.iter().cloned());
+        if self.is_cpu_only() {
+            self.push_cpu_args(&mut flags);
+        } else {
+            flags.extend(self.extra_args.iter().cloned());
+        }
 
         flags
+    }
+
+    fn push_cpu_args(&self, flags: &mut Vec<String>) {
+        let mut extra = self.extra_args.iter();
+        while let Some(arg) = extra.next() {
+            let inline = arg.split_once('=');
+            let name = inline.map_or(arg.as_str(), |(name, _)| name);
+            if CPU_IGNORED_VALUE_FLAGS.contains(&name) {
+                if inline.is_none() {
+                    extra.next();
+                }
+            } else if !CPU_IGNORED_SWITCHES.contains(&name) {
+                flags.push(arg.clone());
+            }
+        }
+        flags.extend(
+            [
+                "--device",
+                "none",
+                "--device-draft",
+                "none",
+                "-ngld",
+                "0",
+                "--no-kv-offload",
+                "--no-mmproj-offload",
+            ]
+            .map(str::to_owned),
+        );
     }
 
     /// GPU layers after applying the selected compute resource.
@@ -896,13 +991,46 @@ mod tests {
         config.gpu_layers = GpuLayers::Count(999);
         config.main_gpu = Some(1);
         config.tensor_split = Some("1,1".to_string());
+        config.extra_args = [
+            "--device",
+            "CUDA1",
+            "--gpu-layers=99",
+            "--device-draft",
+            "CUDA1",
+            "--gpu-layers-draft",
+            "99",
+            "--override-tensor",
+            "foo=CUDA1",
+            "--mmproj-device",
+            "CUDA1",
+            "--mmproj-offload",
+            "--kv-offload",
+            "--temp",
+            "0.1",
+        ]
+        .map(str::to_string)
+        .to_vec();
 
         let flags = config.build_common_flags(Path::new("/models/test.gguf"));
         let ngl_idx = flags.iter().position(|f| f == "-ngl").expect("has -ngl");
         assert_eq!(flags[ngl_idx + 1], "0");
-        assert!(!flags.contains(&"--device".to_string()));
-        assert!(!flags.contains(&"--main-gpu".to_string()));
-        assert!(!flags.contains(&"--tensor-split".to_string()));
+        let has_pair = |flag: &str, value: &str| flags.windows(2).any(|pair| pair == [flag, value]);
+        assert!(has_pair("--device", "none"));
+        assert!(has_pair("--device-draft", "none"));
+        assert!(has_pair("-ngld", "0"));
+        assert!(has_pair("--temp", "0.1"));
+        for excluded in [
+            "CUDA1",
+            "--gpu-layers=99",
+            "--main-gpu",
+            "--tensor-split",
+            "--override-tensor",
+            "--mmproj-device",
+            "--mmproj-offload",
+            "--kv-offload",
+        ] {
+            assert!(!flags.iter().any(|arg| arg == excluded), "{excluded}");
+        }
     }
 
     #[test]

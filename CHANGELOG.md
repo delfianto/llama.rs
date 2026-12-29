@@ -2,6 +2,28 @@
 
 All notable changes to `llama.rs` are documented here.
 
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- The daemon serves Ollama-compatible model discovery, chat, and generation
+  alongside OpenAI requests. Either API can load a registered profile on demand.
+- Set `max_loaded_models` to run several model workers on private loopback ports
+  behind one daemon endpoint. Streams, reservations, and idle timeouts are
+  tracked per profile. At capacity, the daemon evicts the least recently used
+  idle worker without a reservation.
+- Set `force_cpu: true` on a daemon profile to override inherited GPU placement
+  settings. CPU device selection also disables draft, KV cache, and projector
+  offload in standalone commands.
+
+### Changed
+
+- The runtime API reports each worker's profile, PID, private port, and device.
+  Use `?profile=NAME` on readiness and properties endpoints or send a profile
+  name with an unload request to target a worker.
+- The daemon still defaults to one loaded model. CUDA memory checks use the
+  worker's effective `CUDA_VISIBLE_DEVICES` setting.
+
 ## [0.3.1] - 2026-12-29
 
 ### Added

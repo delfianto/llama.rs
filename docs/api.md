@@ -128,45 +128,61 @@ network access.
 ## On-demand inference
 
 Run `llama daemon --config /path/to/daemon.yaml` to keep a loopback endpoint
-available with zero or one loaded model. The [registry example](../examples/daemon.yaml)
-expects five existing ComfyUI profiles. Adjust names and paths before starting.
+available even when no model is loaded. Set `max_loaded_models: 2` in the registry
+to let two profiles serve requests concurrently on that endpoint. The default
+is one. The [registry example](../examples/daemon.yaml) expects five existing
+ComfyUI profiles. Adjust names and paths before starting.
 Relative profile paths resolve beside the registry. Each profile uses normal
 `base.yaml` inheritance. The daemon owns the public port and picks a private
-worker port independently of the profile's standalone server settings.
+loopback port for each worker. Set `force_cpu: true` on a registry profile to
+run a small utility model on CPU alongside a GPU model, even if its YAML profile
+inherits GPU settings.
 
 | Route | Behavior |
 | --- | --- |
 | GET /health | Supervisor is running, including when idle |
-| GET /ready | Current worker health, or 503 without an available worker |
-| GET /props | Active llama.cpp properties for path and modality verification |
-| GET /api/runtime | State, profile, uptime, queue depth and active requests, plus PID, logical device and reservation when loaded |
+| GET /ready | Worker health, or 503 without an available worker. Use `?profile=NAME` to select a worker when several are loaded |
+| GET /props | Worker llama.cpp properties for path and modality verification. Select with `?profile=NAME` |
+| GET /api/runtime | State, uptime, queue depth, active requests, and a `workers` list with profile, private port, PID, logical device and reservation |
 | GET /api/profiles or /v1/models | Registered IDs and configured capabilities inferred from projector settings |
 | POST /api/load | Load a registered profile, optionally reserving it |
-| POST /api/unload | Release an inactive worker, including any reservation. Busy returns 409 |
+| POST /api/unload | Release an inactive worker. Send `{"profile":"NAME"}` to select one. Busy or ambiguous requests return 409 |
 | POST /v1/chat/completions | Select by registered model ID and forward OpenAI JSON, including images, schemas and streaming |
+| GET /api/tags | List registered profiles for Ollama clients while the daemon is idle or serving |
+| POST /api/show | Describe a registered profile without starting its worker |
+| POST /api/chat or /api/generate | Select and load a profile through the same queue as OpenAI requests, with JSON or NDJSON output |
+| GET /api/version and HEAD / | Ollama client version and connectivity checks |
 
 ```sh
 base=http://127.0.0.1:8090
 curl "$base/api/profiles"
 curl --json '{"profile":"captioner-e4b","reserve_seconds":600}' "$base/api/load"
-curl "$base/props"
+curl "$base/props?profile=captioner-e4b"
 curl --json '{"model":"captioner-e4b","messages":[{"role":"user","content":"Hello"}],"stream":false}' "$base/v1/chat/completions"
-curl -X POST "$base/api/unload"
+curl --json '{"profile":"captioner-e4b"}' "$base/api/unload"
 ```
 
-Preloading is optional. Set `allow_load` to false in chat JSON for an already
-verified worker. A different active profile then returns 409. Unknown IDs
-return 404. Requests wait serially through the end of each response stream.
-A full waiting queue returns 429. JSON request bodies are limited to 32 MiB.
-A reservation of up to 3600 seconds blocks other profiles and idle expiry.
-It does not prevent explicit release. Unload before training and suspend
+Point an Ollama client at the daemon URL to discover profiles and start inference
+on demand. Use the model name returned by `/api/tags` or the registry ID in
+`/api/chat` and `/api/generate`. For example, `captioner-e4b:latest` selects
+`captioner-e4b` when there is no profile with that exact tagged ID.
+
+Preloading is optional. Set `allow_load` to false in OpenAI chat JSON to
+require an existing worker for that profile. Unknown IDs return 404. Requests
+for a profile run serially through the end of each response stream. Requests
+for different loaded profiles can run concurrently. A full waiting queue
+returns 429. JSON request bodies are limited to 32 MiB.
+
+A reservation of up to 3600 seconds prevents idle expiry and capacity eviction.
+Explicit unload can release a reservation. Unload before training and suspend
 inference callers if the GPU must stay free.
 
-A profile switch stops the old worker before checking free memory and starting
-the next one. A failed start leaves the daemon idle. Nonzero `min_free_mib`
-requires a single CUDA device and `nvidia-smi`. The check follows the process's
-`CUDA_VISIBLE_DEVICES` ordering. Thresholds are admission checks and cannot
-guarantee the model will fit. Omit this field for CPU profiles.
+At the configured limit the daemon evicts the least recently used idle,
+unreserved worker before starting another. If every slot is busy or reserved,
+a new load returns 409. In the default one-worker mode, switching waits for
+the active stream first. GPU memory checks run after any required eviction and
+use the worker's `CUDA_VISIBLE_DEVICES` ordering. Nonzero `min_free_mib` is an
+admission check for single-device CUDA profiles. CPU profiles skip it.
 
 For a user service, install [llama.service](../examples/llama.service) under
 `~/.config/systemd/user/`, create `~/.cache/llama-daemon`, and place the registry

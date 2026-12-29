@@ -11,7 +11,12 @@ class Worker(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"{}")
+        self.wfile.write(json.dumps({
+            "pid": os.getpid(),
+            "argv": sys.argv[1:],
+            "port": self.server.server_port,
+            "placement_env": os.environ.get("LLAMA_ARG_DEVICE"),
+        }).encode())
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -19,12 +24,17 @@ class Worker(BaseHTTPRequestHandler):
         if data.get("stream"):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            self.wfile.write(b"data: first\n\n")
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"fixture reply"}}]}\n\n')
             time.sleep(0.5)
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             self.end_headers()
-            self.wfile.write(json.dumps(dict(data, pid=os.getpid())).encode())
+            reply = {
+                "choices": [{"message": {"role": "assistant", "content": "fixture reply"},
+                             "finish_reason": "stop"}],
+                "pid": os.getpid(),
+            }
+            self.wfile.write(json.dumps(dict(data, **reply)).encode())
 
 
 HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Worker).serve_forever()

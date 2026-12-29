@@ -383,12 +383,19 @@ llama-cli --help
 
 ## Common tuning examples
 
-CPU-only:
+For CPU-only inference, use `llama serve --device cpu` or `llama run --device cpu`
+with the usual model or profile arguments. To make CPU the profile default,
+set:
 
 ```yaml
 compute:
   device: cpu
 ```
+
+In a daemon registry, set `force_cpu: true` on a profile entry to override its
+merged compute settings. CPU mode disables main and draft GPU layer offload,
+KV and projector offload, and filters conflicting placement arguments and
+engine environment settings.
 
 Two CUDA devices with an explicit split:
 

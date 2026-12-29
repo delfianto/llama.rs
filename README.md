@@ -13,7 +13,7 @@ output.
 ## Features
 
 - Run local GGUF models interactively or as an HTTP service.
-- Use [daemon mode](docs/api.md#on-demand-inference) for serial profile switching, GPU checks and idle unloading.
+- Use [daemon mode](docs/api.md#on-demand-inference) for on-demand inference from OpenAI and Ollama clients, with configurable worker capacity, GPU checks, and idle unloading.
 - Keep shared engine settings in `base.yaml` and only model-specific differences
   in each YAML profile.
 - Inspect the merged configuration and engine argv with `llama config`.
@@ -33,7 +33,7 @@ previous package, answer `y`. You can also build the package from the
 checksum-verified release archive with `makepkg -si`:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/delfianto/llama.rs.git
+git clone https://github.com/delfianto/llama.rs.git
 cd llama.rs/arch
 makepkg -si
 ```
@@ -131,14 +131,14 @@ llama serve --config small.yaml   # binds 127.0.0.1:8081
 
 ## Changelog
 
-Version **0.3.0** adds on-demand inference with a local profile registry,
-automatic idle unloading and a REST API for managing one worker.
+Version **0.4.0** adds concurrent daemon workers, Ollama-compatible daemon
+endpoints, and per-profile CPU overrides.
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 ## Scope
 
-This is a single-model local inference wrapper, not a complete Ollama
-replacement. It has no authentication, clustering, rate limiting, model
+This is a local inference wrapper with single-model standalone serving and a
+configurable daemon worker pool. It has no authentication, clustering, rate limiting, model
 conversion, or quantization. Keep the default loopback bind unless a trusted
 reverse proxy supplies the security controls you need.
 

@@ -1,43 +1,50 @@
-## Profile environment variables
+## Multiple models on one daemon endpoint
 
-llama.rs 0.3.1 adds an `env:` mapping to YAML execution profiles so model-specific
-runtime knobs (such as `QWEN4_LOOP_ADAPTER` or `QWEN4_ANTI_SPIRAL`) live in the
-profile instead of wrapper shell commands.
+llama.rs 0.4.0 lets one daemon serve OpenAI and Ollama clients while running
+several llama.cpp workers on private loopback ports. Clients use the same
+address and select a registered profile by model name. The daemon starts idle
+and loads each model on its first request.
 
-### What's new
+- Set `max_loaded_models: 2` in the daemon registry to keep two models loaded
+  and serve them concurrently. The default is one. At capacity the daemon
+  evicts the least recently used idle worker without a reservation.
+- Ollama clients can discover profiles through `/api/tags` and use
+  `/api/chat` or `/api/generate` with JSON or NDJSON streaming.
+- Set `force_cpu: true` on a daemon profile to run a small utility model on CPU
+  alongside a GPU worker. This overrides inherited offload settings for the
+  main model, draft model, KV cache, and projector. For standalone commands,
+  use `llama serve --device cpu` or `llama run --device cpu`.
 
-- Declare child-process environment variables under `env:` in any YAML profile or
-  shared base layer. Entries are passed to `llama-server` (both `serve` and
-  `daemon`) and `llama-cli` (`run`).
-- `env:` merges key-by-key across `extends:` layers. Set a key to `null` in a
-  child profile to clear an inherited variable.
-- Setting `env.LLAMA_LOG_VERBOSITY` overrides the default `"0"` suppression.
-- Invalid entries are rejected at load time (empty keys, keys containing `=` or
-  NUL bytes, and values containing NUL bytes).
-- `llama config <profile> --args` prefixes shell-quoted `KEY=VALUE` assignments
-  so the printed command remains directly copy-pasteable.
-
-### Example
+### Example registry
 
 ```yaml
-env:
-  QWEN4_LOOP_ADAPTER: /path/to/qwen4_loop_adapter_v2.2.bin
-  QWEN4_ANTI_SPIRAL: "1"
+listen: 127.0.0.1:8090
+queue_limit: 32
+startup_timeout_seconds: 180
+shutdown_timeout_seconds: 10
+max_loaded_models: 2
+profiles:
+  assistant:
+    config: assistant.yaml
+    idle_timeout_seconds: 300
+  utility:
+    config: utility.yaml
+    idle_timeout_seconds: 120
+    force_cpu: true
 ```
 
-### Getting started
+Start it with `llama daemon --config daemon.yaml`. Inspect workers through
+`/api/runtime` and target one with `/ready?profile=utility`,
+`/props?profile=utility`, or `POST /api/unload` with `{"profile":"utility"}`.
 
-Install the Arch Linux x86-64 package from this release or build the source
-archive with Rust 1.100.1 or newer.
+### Install
+
+The release includes an Arch Linux x86-64 package, a source archive, and SHA-256
+checksums. The wrapper uses a separately installed `llama-server` or
+`llama-cli`. Building from source requires Rust 1.100.1 or newer.
 
 ```sh
-sudo pacman -U llama.rs-0.3.1-1-x86_64.pkg.tar.zst
+sudo pacman -U llama.rs-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
-### Upgrade notes
-
-All existing profiles and `llama serve` / `llama daemon` commands continue to
-work unchanged. Quote numeric and boolean env values as strings in YAML (for
-example `"1"`).
-
-[Full changelog](https://github.com/delfianto/llama.rs/compare/v0.3.0...v0.3.1)
+[Full changelog](https://github.com/delfianto/llama.rs/compare/v0.3.1...v0.4.0)
