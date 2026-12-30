@@ -1,50 +1,15 @@
-## Multiple models on one daemon endpoint
+Refresh Cargo dependencies and provide CPU-specific builds of the Ollama-style wrapper. A separate llama.cpp installation supplies llama-server and llama-cli.
 
-llama.rs 0.4.0 lets one daemon serve OpenAI and Ollama clients while running
-several llama.cpp workers on private loopback ports. Clients use the same
-address and select a registered profile by model name. The daemon starts idle
-and loads each model on its first request.
+## Arch Linux packages
 
-- Set `max_loaded_models: 2` in the daemon registry to keep two models loaded
-  and serve them concurrently. The default is one. At capacity the daemon
-  evicts the least recently used idle worker without a reservation.
-- Ollama clients can discover profiles through `/api/tags` and use
-  `/api/chat` or `/api/generate` with JSON or NDJSON streaming.
-- Set `force_cpu: true` on a daemon profile to run a small utility model on CPU
-  alongside a GPU worker. This overrides inherited offload settings for the
-  main model, draft model, KV cache, and projector. For standalone commands,
-  use `llama serve --device cpu` or `llama run --device cpu`.
+| CPU tier | Asset suffix |
+| --- | --- |
+| Baseline x86-64 | `-x86_64.pkg.tar.zst` |
+| x86-64-v3 | `-x86_64_v3.pkg.tar.zst` |
+| x86-64-v4 | `-x86_64_v4.pkg.tar.zst` |
+| AMD Zen 4 | `-znver4-x86_64_v4.pkg.tar.zst` |
+| AMD Zen 5 | `-znver5-x86_64_v4.pkg.tar.zst` |
 
-### Example registry
+Choose the baseline package for stock Arch with its default architecture configuration. Use `pacman -U` with the package for your configured architecture. Verify your download with `SHA256SUMS`.
 
-```yaml
-listen: 127.0.0.1:8090
-queue_limit: 32
-startup_timeout_seconds: 180
-shutdown_timeout_seconds: 10
-max_loaded_models: 2
-profiles:
-  assistant:
-    config: assistant.yaml
-    idle_timeout_seconds: 300
-  utility:
-    config: utility.yaml
-    idle_timeout_seconds: 120
-    force_cpu: true
-```
-
-Start it with `llama daemon --config daemon.yaml`. Inspect workers through
-`/api/runtime` and target one with `/ready?profile=utility`,
-`/props?profile=utility`, or `POST /api/unload` with `{"profile":"utility"}`.
-
-### Install
-
-The release includes an Arch Linux x86-64 package, a source archive, and SHA-256
-checksums. The wrapper uses a separately installed `llama-server` or
-`llama-cli`. Building from source requires Rust 1.100.1 or newer.
-
-```sh
-sudo pacman -U llama.rs-0.4.0-1-x86_64.pkg.tar.zst
-```
-
-[Full changelog](https://github.com/delfianto/llama.rs/compare/v0.3.1...v0.4.0)
+[Full changelog](https://github.com/delfianto/llama.rs/compare/v0.4.0...v0.4.1)
