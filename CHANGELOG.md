@@ -2,6 +2,17 @@
 
 All notable changes to `llama.rs` are documented here.
 
+## [0.4.3] - 2027-01-01
+
+### Fixed
+
+- `POST /api/unload` now filters out slots whose published device does not
+  match the requested `device` selector before locking the worker mutex. A
+  streaming worker on an unrelated device (for example CPU) no longer blocks
+  or triggers HTTP `409 Conflict` when unloading another device (such as
+  `CUDA0`). Unknown/transitioning slots remain candidates and the locked
+  recheck is retained.
+
 ## [0.4.2] - 2026-12-31
 
 ### Added
