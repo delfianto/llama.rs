@@ -560,7 +560,19 @@ async fn unload(
         let candidates: Vec<_> = m
             .slots
             .values()
-            .filter(|slot| slot.status.borrow().is_some())
+            .filter(|slot| {
+                let status = slot.status.borrow();
+                let Some(s) = status.as_ref() else {
+                    return false;
+                };
+                match (
+                    req.device.as_deref(),
+                    s.details.get("device").and_then(Value::as_str),
+                ) {
+                    (Some(filter), Some(device)) => device_matches(device, filter),
+                    _ => true,
+                }
+            })
             .cloned()
             .collect();
         for profile in candidates {

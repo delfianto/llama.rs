@@ -482,8 +482,19 @@ async fn daemon_events_and_cooperative_drain_unload() {
         .error_for_status()
         .unwrap();
 
+    // Regression: unloading a non-matching device must not lock or 409 on a streaming CPU worker.
+    let mut busy_stream = post("v1/chat/completions")
+        .json(&json!({"model":"a","stream":true,"messages":[{"role":"user","content":"slow"}]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let first_chunk = busy_stream.chunk().await.unwrap().unwrap();
+    assert!(!first_chunk.is_empty());
+
     let untouched = post("api/unload")
-        .json(&json!({"device":"cuda0","wait_ms":1000}))
+        .json(&json!({"device":"cuda0","wait_ms":0}))
         .send()
         .await
         .unwrap()
@@ -494,6 +505,8 @@ async fn daemon_events_and_cooperative_drain_unload() {
         .unwrap();
     assert_eq!(untouched["unloaded"], json!([]));
     assert_eq!(untouched["workers"].as_array().unwrap().len(), 2);
+
+    assert!(busy_stream.text().await.unwrap().contains("[DONE]"));
 
     let cleared = post("api/unload")
         .json(&json!({"all":true,"wait_ms":2000}))
