@@ -2,6 +2,24 @@
 
 All notable changes to `llama.rs` are documented here.
 
+## [0.4.2] - 2026-12-31
+
+### Added
+
+- `GET /api/events` Server-Sent Events stream emitting an initial `runtime`
+  snapshot followed by real-time `worker` state transition events.
+- Cooperative `POST /api/unload` selectors (`device`, `all`, and bounded
+  `wait_ms` up to `300000` ms) to drain in-flight streams before releasing
+  worker VRAM. Device matching accepts aliases such as `CUDA0`, `gpu0`, `0`,
+  and `cpu`.
+
+### Changed
+
+- `POST /api/unload` returns the updated runtime snapshot with an `unloaded`
+  list of stopped profile IDs.
+- Open `/api/events` SSE streams close immediately on `SIGTERM` during graceful
+  daemon shutdown.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added
