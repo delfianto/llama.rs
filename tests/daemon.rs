@@ -367,3 +367,157 @@ async fn daemon_routes_concurrent_workers_and_can_force_cpu() {
             .success()
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn daemon_events_and_cooperative_drain_unload() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut daemon, base) = launch_with_limit(temp.path(), 2);
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let get = |path: &str| client.get(format!("{base}/{path}"));
+    let post = |path: &str| client.post(format!("{base}/{path}"));
+    for _ in 0..100 {
+        if get("health").send().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let mut sse = get("api/events").send().await.unwrap();
+    assert!(sse.status().is_success());
+    let first_sse = tokio::time::timeout(Duration::from_secs(3), sse.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let first_text = String::from_utf8_lossy(&first_sse);
+    assert!(first_text.contains("event: runtime"), "{first_text}");
+    assert!(first_text.contains("\"state\":\"idle\""), "{first_text}");
+
+    let mut stream = post("v1/chat/completions")
+        .json(&json!({"model":"a","messages":[],"stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert!(stream.chunk().await.unwrap().is_some());
+
+    assert_eq!(
+        post("api/unload")
+            .json(&json!({"profile":"a","wait_ms":0}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post("api/unload")
+            .json(&json!({"profile":"a","all":true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post("api/unload")
+            .json(&json!({"all":true,"wait_ms":300_001}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let drain_client = client.clone();
+    let drain_url = format!("{base}/api/unload");
+    let drain_task = tokio::spawn(async move {
+        drain_client
+            .post(drain_url)
+            .json(&json!({"profile":"a","wait_ms":5000}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!drain_task.is_finished());
+    assert!(stream.text().await.unwrap().contains("[DONE]"));
+    let drained = drain_task.await.unwrap();
+    assert_eq!(drained["state"], "idle");
+    assert_eq!(drained["unloaded"], json!(["a"]));
+
+    let mut saw_events = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline && !saw_events.contains("event: worker") {
+        if let Ok(Ok(Some(chunk))) =
+            tokio::time::timeout(Duration::from_millis(250), sse.chunk()).await
+        {
+            saw_events.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+    assert!(saw_events.contains("event: worker"), "{saw_events}");
+    assert!(saw_events.contains("\"profile\":\"a\""), "{saw_events}");
+
+    post("api/load")
+        .json(&json!({"profile":"a"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    post("api/load")
+        .json(&json!({"profile":"b"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let untouched = post("api/unload")
+        .json(&json!({"device":"cuda0","wait_ms":1000}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(untouched["unloaded"], json!([]));
+    assert_eq!(untouched["workers"].as_array().unwrap().len(), 2);
+
+    let cleared = post("api/unload")
+        .json(&json!({"all":true,"wait_ms":2000}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(cleared["state"], "idle");
+    assert_eq!(cleared["unloaded"].as_array().unwrap().len(), 2);
+
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(daemon.id().unwrap()).unwrap()),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), daemon.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}

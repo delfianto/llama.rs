@@ -16,7 +16,10 @@ use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, head, post},
 };
 use futures::StreamExt;
@@ -24,12 +27,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    convert::Infallible,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore, watch};
+use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore, broadcast, watch};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,13 +77,15 @@ struct WorkerStatus {
 }
 
 struct ProfileSlot {
+    name: String,
     worker: Arc<Mutex<Option<Worker>>>,
     status: watch::Sender<Option<WorkerStatus>>,
+    events: broadcast::Sender<Value>,
 }
 
 impl ProfileSlot {
     fn publish(&self, worker: Option<&Worker>, active: bool) {
-        self.status.send_replace(worker.map(|w| WorkerStatus {
+        let next = worker.map(|w| WorkerStatus {
             details: json!({
                 "state": "ready",
                 "profile": w.name,
@@ -90,13 +96,24 @@ impl ProfileSlot {
                 "reserved_seconds": w.reserved_until.saturating_duration_since(Instant::now()).as_secs()
             }),
             upstream: Some(w.server.internal_url.clone()),
+        });
+        let details = next.as_ref().map(|s| s.details.clone());
+        self.status.send_replace(next);
+        let _ = self.events.send(json!({
+            "profile": self.name,
+            "worker": details,
         }));
     }
 
     fn transition(&self, name: &str, state: &str) {
+        let details = json!({"state":state,"profile":name,"active_requests":0});
         self.status.send_replace(Some(WorkerStatus {
-            details: json!({"state":state,"profile":name,"active_requests":0}),
+            details: details.clone(),
             upstream: None,
+        }));
+        let _ = self.events.send(json!({
+            "profile": self.name,
+            "worker": details,
         }));
     }
 }
@@ -104,6 +121,8 @@ impl ProfileSlot {
 struct Manager {
     registry: Registry,
     slots: BTreeMap<String, Arc<ProfileSlot>>,
+    events: broadcast::Sender<Value>,
+    shutdown: watch::Receiver<bool>,
     permits: Semaphore,
     admission: Mutex<()>,
     // Preserve the one-worker mode's queue across different profiles.
@@ -424,32 +443,60 @@ async fn load(State(m): State<Shared>, Json(req): Json<Load>) -> Result<Json<Val
     ))
 }
 
-#[derive(Deserialize)]
+const MAX_UNLOAD_WAIT_MS: u64 = 300_000;
+
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct ProfileSelection {
-    profile: String,
+struct UnloadRequest {
+    profile: Option<String>,
+    device: Option<String>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    wait_ms: u64,
 }
 
-async fn unload(
-    State(m): State<Shared>,
-    headers: HeaderMap,
-    request: Option<Json<ProfileSelection>>,
-) -> Result<Json<Value>, Failure> {
-    // A simple browser POST can bypass CORS preflight.
-    if headers.contains_key("origin") {
-        return Err(error(StatusCode::FORBIDDEN, "browser unload disabled"));
+fn device_matches(worker_device: &str, filter: &str) -> bool {
+    let worker = worker_device.trim().to_ascii_lowercase();
+    let needle = filter.trim().to_ascii_lowercase();
+    if worker == needle {
+        return true;
     }
-    if let Some(profile) = m.select_slot(request.as_ref().map(|Json(r)| r.profile.as_str()))? {
-        let mut slot = profile
+    if let Some(index) = needle.strip_prefix("gpu").or_else(|| {
+        needle
+            .chars()
+            .all(|c| c.is_ascii_digit())
+            .then_some(needle.as_str())
+    }) && let Ok(num) = index.parse::<u32>()
+    {
+        return worker == format!("cuda{num}");
+    }
+    false
+}
+
+async fn lock_slot_for_unload(
+    profile: &ProfileSlot,
+    deadline: Option<Instant>,
+) -> Result<tokio::sync::MutexGuard<'_, Option<Worker>>, Failure> {
+    let Some(limit) = deadline else {
+        return profile
             .worker
             .try_lock()
-            .map_err(|_| error(StatusCode::CONFLICT, "worker busy"))?;
-        m.stop(profile, &mut slot).await;
+            .map_err(|_| error(StatusCode::CONFLICT, "worker busy"));
+    };
+    let remaining = limit.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return profile
+            .worker
+            .try_lock()
+            .map_err(|_| error(StatusCode::CONFLICT, "worker busy"));
     }
-    Ok(Json(json!({"state":"idle"})))
+    tokio::time::timeout(remaining, profile.worker.lock())
+        .await
+        .map_err(|_| error(StatusCode::CONFLICT, "worker busy"))
 }
 
-async fn runtime(State(m): State<Shared>) -> Json<Value> {
+fn runtime_snapshot(m: &Manager) -> Value {
     let workers: Vec<_> = m
         .slots
         .values()
@@ -482,7 +529,96 @@ async fn runtime(State(m): State<Shared>) -> Json<Value> {
     v["max_loaded_models"] = json!(m.registry.max_loaded_models);
     v["uptime_seconds"] = json!(m.start.elapsed().as_secs());
     v["queued"] = json!(m.registry.queue_limit - m.permits.available_permits());
-    Json(v)
+    v
+}
+
+async fn unload(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    request: Option<Json<UnloadRequest>>,
+) -> Result<Json<Value>, Failure> {
+    // A simple browser POST can bypass CORS preflight.
+    if headers.contains_key("origin") {
+        return Err(error(StatusCode::FORBIDDEN, "browser unload disabled"));
+    }
+    let req = request.map_or_default(|Json(r)| r);
+    if req.wait_ms > MAX_UNLOAD_WAIT_MS {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "wait_ms exceeds maximum of 300000",
+        ));
+    }
+    if req.profile.is_some() && (req.all || req.device.is_some()) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "specify profile alone or use all/device selectors",
+        ));
+    }
+    let deadline = (req.wait_ms > 0).then(|| Instant::now() + Duration::from_millis(req.wait_ms));
+    let mut unloaded = Vec::new();
+    if req.all || req.device.is_some() {
+        let candidates: Vec<_> = m
+            .slots
+            .values()
+            .filter(|slot| slot.status.borrow().is_some())
+            .cloned()
+            .collect();
+        for profile in candidates {
+            let mut slot = lock_slot_for_unload(&profile, deadline).await?;
+            let matches = slot.as_ref().is_some_and(|w| {
+                req.device
+                    .as_deref()
+                    .is_none_or(|filter| device_matches(&w.device, filter))
+            });
+            if matches {
+                unloaded.push(profile.name.clone());
+                m.stop(&profile, &mut slot).await;
+            }
+        }
+    } else if let Some(profile) = m.select_slot(req.profile.as_deref())? {
+        let mut slot = lock_slot_for_unload(profile, deadline).await?;
+        if slot.is_some() {
+            unloaded.push(profile.name.clone());
+            m.stop(profile, &mut slot).await;
+        }
+    }
+    let mut snap = runtime_snapshot(&m);
+    snap["unloaded"] = json!(unloaded);
+    Ok(Json(snap))
+}
+
+async fn runtime(State(m): State<Shared>) -> Json<Value> {
+    Json(runtime_snapshot(&m))
+}
+
+async fn events(
+    State(m): State<Shared>,
+) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = m.events.subscribe();
+    let mut shutdown = m.shutdown.clone();
+    let initial = runtime_snapshot(&m);
+    let stream = async_stream::stream! {
+        yield Ok(Event::default().event("runtime").data(initial.to_string()));
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                msg = rx.recv() => match msg {
+                    Ok(payload) => {
+                        yield Ok(Event::default().event("worker").data(payload.to_string()));
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        yield Ok(Event::default().event("runtime").data(runtime_snapshot(&m).to_string()));
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    };
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 async fn profiles(State(m): State<Shared>) -> Json<Value> {
     let data: Vec<_> = m
@@ -643,6 +779,7 @@ fn build_router(manager: Shared) -> Router {
             ),
         )
         .route("/api/runtime", get(runtime))
+        .route("/api/events", get(events))
         .route("/api/profiles", get(profiles))
         .route("/v1/models", get(profiles))
         .route("/api/load", post(load))
@@ -683,13 +820,17 @@ pub async fn exec(path: &Path) -> anyhow::Result<()> {
         "invalid worker timeouts"
     );
     let listener = tokio::net::TcpListener::bind(registry.listen).await?;
+    let (events_tx, _) = broadcast::channel(128);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let slots = registry
         .profiles
         .keys()
         .map(|name| {
             let slot = ProfileSlot {
+                name: name.clone(),
                 worker: Arc::new(Mutex::new(None)),
                 status: watch::channel(None).0,
+                events: events_tx.clone(),
             };
             (name.clone(), Arc::new(slot))
         })
@@ -699,6 +840,8 @@ pub async fn exec(path: &Path) -> anyhow::Result<()> {
         serial: (registry.max_loaded_models == 1).then(|| Arc::new(Mutex::new(()))),
         registry,
         slots,
+        events: events_tx,
+        shutdown: shutdown_rx,
         admission: Mutex::new(()),
         client: reqwest::Client::builder()
             .no_proxy()
@@ -716,7 +859,10 @@ pub async fn exec(path: &Path) -> anyhow::Result<()> {
     });
     tracing::info!("daemon listening on {}", m.registry.listen);
     let result = axum::serve(listener, app)
-        .with_graceful_shutdown(super::shutdown_signal())
+        .with_graceful_shutdown(async move {
+            super::shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await;
     monitor.abort();
     let _ = monitor.await;

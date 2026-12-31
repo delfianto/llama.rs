@@ -144,9 +144,10 @@ inherits GPU settings.
 | GET /ready | Worker health, or 503 without an available worker. Use `?profile=NAME` to select a worker when several are loaded |
 | GET /props | Worker llama.cpp properties for path and modality verification. Select with `?profile=NAME` |
 | GET /api/runtime | State, uptime, queue depth, active requests, and a `workers` list with profile, private port, PID, logical device and reservation |
+| GET /api/events | Server-Sent Events stream emitting an initial `runtime` snapshot followed by `worker` transition events |
 | GET /api/profiles or /v1/models | Registered IDs and configured capabilities inferred from projector settings |
 | POST /api/load | Load a registered profile, optionally reserving it |
-| POST /api/unload | Release an inactive worker. Send `{"profile":"NAME"}` to select one. Busy or ambiguous requests return 409 |
+| POST /api/unload | Release inactive workers and return the updated runtime snapshot plus `unloaded`. Accepts optional `profile`, `device` (e.g. `CUDA0`, `gpu0`, `0`, `cpu`), `all` (`bool`), and `wait_ms` (`0..300000` to drain in-flight streams before unloading). Busy or ambiguous requests return 409 |
 | POST /v1/chat/completions | Select by registered model ID and forward OpenAI JSON, including images, schemas and streaming |
 | GET /api/tags | List registered profiles for Ollama clients while the daemon is idle or serving |
 | POST /api/show | Describe a registered profile without starting its worker |
